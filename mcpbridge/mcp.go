@@ -159,7 +159,7 @@ func (r *Registry) callTool(e *entry, params json.RawMessage) (callResult, *rpcE
 // runTool executes t, recovering panics as tool errors. Errors and panics go
 // through the same cap and frame as ordinary output, as in norma's harness.
 func runTool(e *entry, t actool.CoreTool, toolUseID string, input []byte) callResult {
-	tc := &actool.ToolContext{ToolUseID: toolUseID}
+	tc := &actool.ToolContext{ToolUseID: toolUseID, WorkingDir: e.b.WorkDir, OutputDir: e.b.OutputDir, Env: e.b.Env}
 	res := invoke(e, t, tc, input)
 	// Same choke point as norma's harness: cap, then frame tool-derived text.
 	text := actool.CaptureOnce(tc, res.Flatten())

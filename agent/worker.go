@@ -92,6 +92,9 @@ type Worker struct {
 	// the rendered system prompt. Empty = off. It is data, not instructions:
 	// the server renders it from outcome records and sets it before the run.
 	lessonsBlock string
+	// cc, when set, runs intents on a headless Claude Code session instead of a
+	// norma session (docs/claude-code-worker.md). nil = norma (default).
+	cc *ClaudeCodeBackend
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -486,6 +489,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
+	}
+	if w.cc != nil {
+		// Claude Code backend: same intent, assets, constraints, lessons and tool
+		// set; Claude's harness runs the loop. Deferred tools are all exposed over
+		// MCP (Claude Code has its own tool search), so sysBody is used as is.
+		return w.executeClaudeCode(ctx, claudeRun{
+			name: name, tsx: tsx, tools: tools, sysBody: sysBody,
+			overview: overview, runDir: runDir, maxDur: maxDur, intent: intent,
+			sessKey: WorkerSessionID(ts.ID(), intent.ID), hooks: hooks, emit: emit,
+			requestID: requestID, message: message,
+		})
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,

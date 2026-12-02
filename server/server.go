@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/mcpbridge"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -49,6 +50,12 @@ type Server struct {
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
+
+	// Claude Code worker backend (docs/claude-code-worker.md). ccRegistry always
+	// exists so the bridge route answers 401 instead of falling through to the
+	// SPA; ccBackend is nil unless ARTEX_WORKER_BACKEND=claude-code is usable.
+	ccRegistry *mcpbridge.Registry
+	ccBackend  *agent.ClaudeCodeBackend
 
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
@@ -267,6 +274,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 	} else {
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
+	}
+	// Claude Code worker backend: read its settings (including the API key)
+	// before the scrub below drops them from the environment.
+	s.ccRegistry = mcpbridge.NewRegistry()
+	if cc, reason := agent.ClaudeCodeFromEnv(m.dir, s.ccRegistry); cc != nil {
+		s.ccBackend = cc
+		log.Printf("[engine] worker backend: claude-code (%s, model %s, config %s)", cc.Config.Bin, cc.Config.Model, cc.Config.ConfigDir)
+	} else if reason != "" {
+		log.Printf("[engine] %s; workers stay on norma", reason)
 	}
 	// Both env readers have now run (NewManager for the DSN, FromEnv above for the
 	// keys). Drop the secrets before anything below can spawn a child process:
@@ -981,6 +997,11 @@ func (s *Server) Handler() http.Handler {
 	// no-embed build the webui handler just 404s (run `next dev` separately).
 	api := cors(s.requireAuth(mux))
 	root := http.NewServeMux()
+	// The Claude Code bridge authenticates with a per-run bearer token and only
+	// accepts loopback peers, so it sits outside the JWT middleware.
+	if s.ccRegistry != nil {
+		root.Handle("/api/cc-bridge/", s.ccRegistry.Handler())
+	}
 	root.Handle("/api/", api)
 	root.Handle("/", s.webuiHandler())
 	return root

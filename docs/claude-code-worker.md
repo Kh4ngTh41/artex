@@ -43,6 +43,7 @@ login path.
 | `ARTEX_CC_API_KEY` | falls back to `ANTHROPIC_API_KEY` | Passed to the child as `ANTHROPIC_API_KEY`. Required: without it, the backend refuses to start and the worker stays on norma. |
 | `ARTEX_CC_SUBAGENTS` | `0` | `1` enables the `Agent` tool and the bundled `--agents` definitions. |
 | `ARTEX_CC_HOOK_TIMEOUT_SEC` | `900` | Hook command timeout. Must exceed the guard's human-approval wait. |
+| `ARTEX_CC_BRIDGE_URL` | `http://127.0.0.1:8787` | Loopback base URL of this ARTEX server, used by the child for MCP and the hook relay. Set it when `-addr` is not the default. |
 
 `ARTEX_CC_API_KEY` is added to `secretEnv` so the ARTEX process drops it after
 startup.
@@ -220,7 +221,11 @@ before the normal flag parsing.
   exposed over MCP; Claude's built-in `WebFetch` and `WebSearch` are
   disallowed.
 - Built-in tools: `Bash, Read, Write, Edit, TodoWrite` (+ `Agent` when
-  subagents are on). Child env adds `proxyEnv(proxyAddr, caCert)`.
+  subagents are on). Child env adds `proxyEnv(proxyAddr, caCert)` and
+  `NO_PROXY=127.0.0.1,localhost,::1,api.anthropic.com,.anthropic.com`:
+  `proxyEnv` sets `NODE_USE_ENV_PROXY=1`, so without `NO_PROXY` the CLI's own
+  API calls (carrying the key) would be recorded by the MITM proxy and the
+  loopback bridge calls would be proxied.
 - Prompt: system body via `--append-system-prompt-file`; user turn = overview
   on the first run, `Continue.` on a resumed run, the human message when
   present (same rules as today).
@@ -256,8 +261,8 @@ activity carries the token usage from `Result.Usage`.
 
 - Read the config in `New` before `ScrubSecretEnv`. If the backend is
   `claude-code` but no key or no binary is found, log it and stay on norma.
-- One `mcpbridge.Registry`, mounted on the server mux; base URL from the
-  listen address (loopback).
+- One `mcpbridge.Registry`, mounted on the root mux at `/api/cc-bridge/`
+  (outside the JWT middleware); the child reaches it at `ARTEX_CC_BRIDGE_URL`.
 - Every `Worker` the resolver builds gets `SetClaudeCode(...)` when enabled.
 
 ## 5. Tests

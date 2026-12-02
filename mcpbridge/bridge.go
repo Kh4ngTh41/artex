@@ -50,6 +50,12 @@ type Binding struct {
 	Tools     []actool.CoreTool  // exposed as MCP tools, names unchanged
 	Hooks     harness.HookRunner // guard + steer; nil = allow everything
 	Untrusted bool               // frame tool output as untrusted data
+	// WorkDir, OutputDir and Env fill the ToolContext of every call, as norma's
+	// session does: custom tools read WorkingDir and Env (proxy vars), and large
+	// output spills to OutputDir. Empty values leave the field unset.
+	WorkDir   string
+	OutputDir string
+	Env       []string
 }
 
 type approval struct {

@@ -555,3 +555,28 @@ func TestRunCancelKillsGroup(t *testing.T) {
 	assertDead(t, leader)
 	assertDead(t, gc)
 }
+
+// The CLI prints one assistant line per content block, each repeating the usage
+// of the same API call: usage is emitted once per message id.
+func TestDecoderUsageOncePerMessage(t *testing.T) {
+	var evs []Event
+	d := decoder{onEvent: collect(&evs), attempt: &attempt{}}
+	u := `"usage":{"input_tokens":3,"output_tokens":5}`
+	for _, line := range []string{
+		`{"type":"assistant","message":{"id":"msg_1","content":[{"type":"thinking","thinking":"a"}],` + u + `}}`,
+		`{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"b"}],` + u + `}}`,
+		`{"type":"assistant","message":{"id":"msg_2","content":[{"type":"text","text":"c"}],` + u + `}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"d"}],` + u + `}}`,
+	} {
+		d.handle([]byte(line))
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Kind == EventUsage {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Fatalf("usage events = %d, want 3 (msg_1 once, msg_2, one without id)", n)
+	}
+}

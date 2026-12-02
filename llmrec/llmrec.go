@@ -95,6 +95,29 @@ func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasonin
 	}
 }
 
+// RecordExternal meters usage spent outside a wrapped Provider, such as a
+// Claude Code worker session: one llm_usage row for the whole run, and the ctx
+// usage sink (run budgets) sees the tokens once plus one call per extra turn,
+// so turn budgets count the run's API calls as they would for a norma worker.
+// pg may be nil (budget metering only).
+func RecordExternal(ctx context.Context, pg *db.DB, model, profile string, usage llm.Usage, turns, latencyMs int, status string) {
+	parsedID, worker := parseSession(transcript.SessionIDFrom(ctx))
+	if ov := workerFrom(ctx); ov != "" {
+		worker = ov
+	}
+	taskID := TaskIDFrom(ctx)
+	if taskID == "" {
+		taskID = parsedID
+	}
+	r := &Recorder{pg: pg, model: model, prof: profile}
+	r.recordUsage(ctx, taskID, db.ParseExpID(parsedID), worker, usage, latencyMs, status)
+	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
+		for i := 1; i < turns; i++ {
+			sink(llm.Usage{})
+		}
+	}
+}
+
 // parseSession extracts task id and worker role from session strings like
 // "exp1-worker-i3" → ("1", "worker") or "exp2-planner" → ("2", "planner").
 func parseSession(s string) (taskID, worker string) {

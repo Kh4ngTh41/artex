@@ -279,6 +279,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// before the scrub below drops them from the environment.
 	s.ccRegistry = mcpbridge.NewRegistry()
 	if cc, reason := agent.ClaudeCodeFromEnv(m.dir, s.ccRegistry); cc != nil {
+		cc.PG = m.PG()
 		s.ccBackend = cc
 		log.Printf("[engine] worker backend: claude-code (%s, model %s, config %s)", cc.Config.Bin, cc.Config.Model, cc.Config.ConfigDir)
 	} else if reason != "" {

@@ -60,7 +60,7 @@ const (
 	EventThinking   EventKind = "thinking"
 	EventToolUse    EventKind = "tool_use"
 	EventToolResult EventKind = "tool_result"
-	EventUsage      EventKind = "usage" // per assistant message usage, cumulative not required
+	EventUsage      EventKind = "usage" // usage of one API call, once per message id
 	EventResult     EventKind = "result"
 )
 
@@ -517,6 +517,10 @@ func runOnce(ctx context.Context, cfg Config, spec RunSpec, args []string, onEve
 type decoder struct {
 	onEvent func(Event)
 	attempt *attempt
+	// usageSeen holds the API message ids whose usage was already emitted: the
+	// CLI prints one assistant line per content block, each repeating the usage
+	// of the same API call.
+	usageSeen map[string]bool
 }
 
 type envelope struct {
@@ -552,6 +556,7 @@ func (w *wireUsage) toUsage() Usage {
 }
 
 type wireMessage struct {
+	ID      string      `json:"id"`
 	Content []wireBlock `json:"content"`
 	Usage   *wireUsage  `json:"usage"`
 }
@@ -596,7 +601,13 @@ func (d *decoder) handle(line []byte) bool {
 				d.onEvent(Event{Kind: EventToolUse, ToolName: b.Name, ToolUseID: b.ID, Input: b.Input, ParentToolUseID: parent})
 			}
 		}
-		if m.Usage != nil {
+		if m.Usage != nil && (m.ID == "" || !d.usageSeen[m.ID]) {
+			if m.ID != "" {
+				if d.usageSeen == nil {
+					d.usageSeen = map[string]bool{}
+				}
+				d.usageSeen[m.ID] = true
+			}
 			u := m.Usage.toUsage()
 			d.onEvent(Event{Kind: EventUsage, Usage: &u, ParentToolUseID: parent})
 		}

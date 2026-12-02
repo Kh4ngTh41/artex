@@ -14,10 +14,12 @@ import (
 	"github.com/Autumn-27/artex/agent/claudecode"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/mcpbridge"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Autumn-27/norma/transcript"
 )
 
 // ClaudeCodeBackend runs worker intents in a headless Claude Code session
@@ -32,6 +34,8 @@ type ClaudeCodeBackend struct {
 	HookCmd        []string // e.g. [/path/to/artex cc-hook]; url and token are appended per run
 	HookTimeoutSec int
 	Subagents      bool
+	// PG receives one llm_usage row per run (token stats); nil = budget metering only.
+	PG *db.DB
 }
 
 // SetClaudeCode switches this worker to the Claude Code backend; nil keeps norma.
@@ -178,9 +182,19 @@ func (w *Worker) executeClaudeCode(ctx context.Context, r claudeRun) (harness.Te
 			r.emit(a)
 		}
 	})
+	started := time.Now()
 	res, err := claudecode.Run(ctx, cfg, spec, m.onEvent)
 	reason, rerr := claudeOutcome(ctx, res, err)
 	m.finish(res, reason, rerr)
+	if res != nil {
+		status := "ok"
+		if rerr != nil {
+			status = "error"
+		}
+		// Meter the run like a norma worker's calls: llm_usage row + task/intent budget.
+		llmrec.RecordExternal(transcript.WithSessionID(ctx, r.sessKey), w.cc.PG, cfg.Model, "claude-code",
+			claudeUsage(res.Usage), res.NumTurns, int(time.Since(started).Milliseconds()), status)
+	}
 	return reason, r.tsx.Writes(), rerr
 }
 

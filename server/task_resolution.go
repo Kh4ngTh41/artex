@@ -15,6 +15,37 @@ type taskLLMResolution struct {
 	Source    string `json:"source"`
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// Advisor is the role's advisor model (docs/advisor-model.md); null = none.
+	Advisor *taskAdvisorResolution `json:"advisor"`
+}
+
+type taskAdvisorResolution struct {
+	ProfileID int64  `json:"profile_id"`
+	Name      string `json:"name"`
+	Model     string `json:"model"`
+}
+
+// resolveAdvisor reports the advisor bound to agentKey, by the same rule as
+// advisorFor: a bound profile that builds a provider, otherwise none.
+func (s *Server) resolveAdvisor(agentKey string) (*taskAdvisorResolution, error) {
+	a, err := s.m.pg.GetAgentByKey(agentKey)
+	if err != nil {
+		return nil, fmt.Errorf("load agent %q: %w", agentKey, err)
+	}
+	if a == nil || a.AdvisorLLMProfileID == nil {
+		return nil, nil
+	}
+	p, err := s.m.pg.ProfileByID(*a.AdvisorLLMProfileID)
+	if err != nil {
+		return nil, fmt.Errorf("load advisor LLM profile: %w", err)
+	}
+	if p == nil {
+		return nil, nil
+	}
+	if _, _, ok := s.providerForProfile(p.ID); !ok {
+		return nil, nil
+	}
+	return &taskAdvisorResolution{ProfileID: p.ID, Name: p.Name, Model: p.Model}, nil
 }
 
 func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMResolution {
@@ -115,6 +146,10 @@ func (s *Server) taskLLMResolutionHandler(w http.ResponseWriter, r *http.Request
 	} {
 		resolved, err := s.resolveTaskRoleLLM(t, agentKey)
 		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if resolved.Advisor, err = s.resolveAdvisor(agentKey); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}

@@ -364,6 +364,8 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		InteractiveShell *bool `json:"interactive_shell"`
 		// llm_profile_id is tri-state: field omitted = leave unchanged; explicit null = unbind (follow task/global); number = bind that profile.
 		LLMProfileID json.RawMessage `json:"llm_profile_id"`
+		// advisor_llm_profile_id: same tri-state; null = no advisor (docs/advisor-model.md §4).
+		AdvisorLLMProfileID json.RawMessage `json:"advisor_llm_profile_id"`
 		// P3 post-trigger handling policy (the three are optional as a group; providing any one writes the whole set; none provided = leave unchanged).
 		TriggerRunMode     *string `json:"trigger_run_mode"`
 		TriggerMergeMode   *string `json:"trigger_merge_mode"`
@@ -373,20 +375,26 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Parse and validate both profile fields before writing either, so a bad
+	// advisor id cannot leave a half-applied patch behind.
+	mainID, mainSet, ok := s.parseAgentProfileField(w, req.LLMProfileID, "llm_profile_id")
+	if !ok {
+		return
+	}
+	advisorID, advisorSet, ok := s.parseAgentProfileField(w, req.AdvisorLLMProfileID, "advisor_llm_profile_id")
+	if !ok {
+		return
+	}
 	profileChanged := false
-	if req.LLMProfileID != nil { // key present (number or null)
-		var id *int64
-		if err := json.Unmarshal(req.LLMProfileID, &id); err != nil {
-			writeErr(w, 400, "invalid llm_profile_id format")
+	if mainSet {
+		if err := pg.SetAgentLLMProfile(a.Key, mainID); err != nil {
+			writeErr(w, 500, err.Error())
 			return
 		}
-		if id != nil { // bind: validate the target profile
-			if _, ok := s.loadProfileConfig(*id); !ok {
-				writeErr(w, 400, "the specified LLM profile does not exist or is invalid")
-				return
-			}
-		}
-		if err := pg.SetAgentLLMProfile(a.Key, id); err != nil {
+		profileChanged = true
+	}
+	if advisorSet {
+		if err := pg.SetAgentAdvisorProfile(a.Key, advisorID); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -465,6 +473,27 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		resp["run_seconds"] = *req.RunSeconds
 	}
 	writeJSON(w, 200, resp)
+}
+
+// parseAgentProfileField decodes a tri-state profile reference from an agent
+// config patch: raw == nil (field omitted) → set=false; null → (nil, true); a
+// number → that id, validated like a binding. On a bad value it writes the 400
+// and returns ok=false.
+func (s *Server) parseAgentProfileField(w http.ResponseWriter, raw json.RawMessage, field string) (id *int64, set, ok bool) {
+	if raw == nil {
+		return nil, false, true
+	}
+	if err := json.Unmarshal(raw, &id); err != nil {
+		writeErr(w, 400, "invalid "+field+" format")
+		return nil, false, false
+	}
+	if id != nil { // bind: validate the target profile
+		if _, valid := s.loadProfileConfig(*id); !valid {
+			writeErr(w, 400, "the specified LLM profile does not exist or is invalid")
+			return nil, false, false
+		}
+	}
+	return id, true, true
 }
 
 func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {

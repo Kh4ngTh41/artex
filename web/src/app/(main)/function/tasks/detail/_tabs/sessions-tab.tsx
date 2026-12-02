@@ -78,6 +78,11 @@ function resolutionLabel(r: TaskLLMResolution): string {
   return r.name || r.model || "Unnamed config";
 }
 
+// advisorLabel names the advisor model bound to a role ("advisor: name · model").
+function advisorLabel(a: NonNullable<TaskLLMResolution["advisor"]>): string {
+  return `advisor: ${[a.name, a.model].filter(Boolean).join(" · ")}`;
+}
+
 // fmtBytes renders a human file size for attachment chips (mirrors transcript.tsx).
 function fmtBytes(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
@@ -1779,8 +1784,17 @@ export function SessionsTab({ taskId, taskPaused = false }: { taskId: string; ta
                     {activeResolution.available
                       ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
                       : activeResolution.reason || "No available LLM config"}
+                    {activeResolution.advisor && <div>{advisorLabel(activeResolution.advisor)}</div>}
                   </TooltipContent>
                 </Tooltip>
+              )}
+              {activeResolution?.advisor && (
+                <span
+                  className="max-w-48 shrink truncate text-[10px] text-muted-foreground"
+                  title={advisorLabel(activeResolution.advisor)}
+                >
+                  {advisorLabel(activeResolution.advisor)}
+                </span>
               )}
               {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
               {active.inherited && active.source_task_id && (

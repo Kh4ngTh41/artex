@@ -169,6 +169,13 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
     && playwright-cli --help \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
+# Claude Code CLI for the opt-in worker backend (ARTEX_WORKER_BACKEND=claude-code,
+# docs/claude-code-worker.md). Pinned to the version the backend's flags and hook
+# protocol were verified against; upgrade deliberately. Unused unless the backend
+# is selected.
+ARG CLAUDE_CODE_VERSION=2.1.334
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && claude --version
 WORKDIR /app
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex

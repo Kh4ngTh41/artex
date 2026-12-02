@@ -101,6 +101,7 @@ type Result struct {
 	SessionID  string
 	Usage      Usage
 	// ModelUsage is keyed by model id; nil when the CLI did not report it.
+	// Run converts it and CostUSD to this invocation's share (see perInvocation).
 	ModelUsage map[string]ModelUsage
 	ExitCode   int
 	Stderr     string // last 4 KiB
@@ -188,7 +189,64 @@ func Run(ctx context.Context, cfg Config, spec RunSpec, onEvent func(Event)) (*R
 	if spec.Timeout > 0 {
 		deadline = time.Now().Add(spec.Timeout)
 	}
-	return runWithDeadline(ctx, cfg, spec, onEvent, deadline)
+	res, err := runWithDeadline(ctx, cfg, spec, onEvent, deadline)
+	if res != nil {
+		perInvocation(cfg.ConfigDir, SessionUUID(spec.SessionKey), res)
+	}
+	return res, err
+}
+
+// usageSnapshot is the session-cumulative cost and per-model usage reported by
+// the last result line of a session.
+type usageSnapshot struct {
+	CostUSD    float64               `json:"cost_usd"`
+	ModelUsage map[string]ModelUsage `json:"model_usage"`
+}
+
+// perInvocation turns the session-cumulative fields of a result line into this
+// invocation's share. On --resume the CLI reports total_cost_usd and
+// modelUsage summed over the whole session (verified on 2.1.334), while usage
+// and num_turns cover the invocation only. The previous totals are kept in
+// <ConfigDir>/usage/<session uuid>.json. A total lower than the snapshot (the
+// session was started afresh) is taken as is.
+func perInvocation(configDir, id string, res *Result) {
+	if res.CostUSD == 0 && len(res.ModelUsage) == 0 {
+		return
+	}
+	path := filepath.Join(configDir, "usage", id+".json")
+	var prev usageSnapshot
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &prev)
+	}
+	cur := usageSnapshot{CostUSD: res.CostUSD, ModelUsage: res.ModelUsage}
+	if b, err := json.Marshal(cur); err == nil {
+		if os.MkdirAll(filepath.Dir(path), 0o700) == nil {
+			_ = os.WriteFile(path, b, 0o600)
+		}
+	}
+	if res.CostUSD >= prev.CostUSD {
+		res.CostUSD -= prev.CostUSD
+	}
+	if len(res.ModelUsage) == 0 {
+		return
+	}
+	out := make(map[string]ModelUsage, len(res.ModelUsage))
+	for m, u := range res.ModelUsage {
+		p, ok := prev.ModelUsage[m]
+		if ok && u.InputTokens >= p.InputTokens && u.OutputTokens >= p.OutputTokens &&
+			u.CacheReadTokens >= p.CacheReadTokens && u.CacheWriteTokens >= p.CacheWriteTokens && u.CostUSD >= p.CostUSD {
+			u = ModelUsage{Usage: Usage{
+				InputTokens:      u.InputTokens - p.InputTokens,
+				OutputTokens:     u.OutputTokens - p.OutputTokens,
+				CacheReadTokens:  u.CacheReadTokens - p.CacheReadTokens,
+				CacheWriteTokens: u.CacheWriteTokens - p.CacheWriteTokens,
+			}, CostUSD: u.CostUSD - p.CostUSD}
+		}
+		if u.Usage != (Usage{}) {
+			out[m] = u
+		}
+	}
+	res.ModelUsage = out
 }
 
 func runWithDeadline(ctx context.Context, cfg Config, spec RunSpec, onEvent func(Event), deadline time.Time) (*Result, error) {

@@ -28,6 +28,11 @@ subagents spawned inside Claude Code.
   tokens and `costUSD`. The advisor's tokens appear only there, not in
   `result.usage`. An advisor weaker than the executor is skipped by the CLI
   (logged, not an error).
+- On `--resume`, `total_cost_usd` and `modelUsage` are **cumulative over the
+  session**, while `usage` and `num_turns` cover only the invocation (verified
+  on 2.1.334 with two runs of one session). The runner subtracts the previous
+  totals, kept in `<ConfigDir>/usage/<session uuid>.json`, so metering sees
+  each invocation's share.
 - norma (the SDK behind planner and norma workers) has no advisor support, and
   the API-side advisor tool returns encrypted results for current models that
   norma cannot replay. So for norma agents the advisor is an **ARTEX client-side

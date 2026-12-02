@@ -43,3 +43,36 @@ func TestDecoderWithoutModelUsage(t *testing.T) {
 		t.Fatalf("result = %+v, want nil ModelUsage", a.result)
 	}
 }
+
+// On --resume the CLI reports cost and modelUsage summed over the session: Run
+// reports only this invocation's share.
+func TestPerInvocationSubtractsSessionTotals(t *testing.T) {
+	dir := t.TempDir()
+	first := &Result{CostUSD: 0.5, ModelUsage: map[string]ModelUsage{
+		"m": {Usage: Usage{InputTokens: 2, OutputTokens: 4, CacheReadTokens: 649}, CostUSD: 0.5},
+	}}
+	perInvocation(dir, "s", first)
+	if first.CostUSD != 0.5 || first.ModelUsage["m"].OutputTokens != 4 {
+		t.Fatalf("first run changed: %+v", first)
+	}
+	second := &Result{CostUSD: 0.75, ModelUsage: map[string]ModelUsage{
+		"m":   {Usage: Usage{InputTokens: 4, OutputTokens: 8, CacheReadTokens: 4173}, CostUSD: 0.6},
+		"adv": {Usage: Usage{InputTokens: 100, OutputTokens: 9}, CostUSD: 0.15},
+	}}
+	perInvocation(dir, "s", second)
+	if second.CostUSD != 0.25 {
+		t.Errorf("cost = %v, want 0.25", second.CostUSD)
+	}
+	if got := second.ModelUsage["m"].Usage; got != (Usage{InputTokens: 2, OutputTokens: 4, CacheReadTokens: 3524}) {
+		t.Errorf("main model delta = %+v", got)
+	}
+	if got := second.ModelUsage["adv"].Usage; got != (Usage{InputTokens: 100, OutputTokens: 9}) {
+		t.Errorf("new model = %+v", got)
+	}
+	// A session started afresh reports totals below the snapshot: taken as is.
+	fresh := &Result{CostUSD: 0.1, ModelUsage: map[string]ModelUsage{"m": {Usage: Usage{InputTokens: 1, OutputTokens: 1}, CostUSD: 0.1}}}
+	perInvocation(dir, "s", fresh)
+	if fresh.CostUSD != 0.1 || fresh.ModelUsage["m"].InputTokens != 1 {
+		t.Errorf("fresh session = %+v", fresh)
+	}
+}

@@ -146,7 +146,7 @@ func TestAdvisorToolErrorsCleanly(t *testing.T) {
 	}
 	// No transcript but a question: the call goes out and names the gap.
 	res = callAdvisor(context.Background(), t, NewAdvisorTool(prov, 0, nil), `{"question":"is SQLi confirmed?"}`)
-	if res.IsError || len(prov.reqs) != 1 {
+	if res.IsError || len(prov.reqs) != 1 || !strings.Contains(res.Flatten(), "did not see your conversation (transcript persistence is off)") {
 		t.Fatalf("question only: %+v", res)
 	}
 	if in := prov.reqs[0].Messages[0].Text(); !strings.Contains(in, "unavailable: transcript persistence is off") || !strings.Contains(in, "is SQLi confirmed?") {

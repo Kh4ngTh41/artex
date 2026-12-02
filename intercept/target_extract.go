@@ -38,6 +38,8 @@ var noTargetTools = toolSet(
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// the operator runs the command, not the platform
 	"ask_operator",
+	// the advisor model reads the conversation (agent.AdvisorToolName)
+	"advisor",
 	// recorded traffic
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
 )

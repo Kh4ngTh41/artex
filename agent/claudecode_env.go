@@ -24,7 +24,10 @@ const (
 
 // ClaudeCodeFromEnv builds the backend from ARTEX_WORKER_BACKEND / ARTEX_CC_*.
 // It returns nil and a reason when the backend is not selected or cannot run;
-// the caller logs the reason and keeps the norma worker.
+// the caller logs the reason and keeps the norma worker. An API key is not
+// required here: a run takes the key of the worker's Anthropic-format LLM
+// profile when it has one, and fails with a clear error when neither source
+// has a key (docs/advisor-model.md §5.3).
 func ClaudeCodeFromEnv(workDir string, reg *mcpbridge.Registry) (*ClaudeCodeBackend, string) {
 	if strings.TrimSpace(os.Getenv("ARTEX_WORKER_BACKEND")) != "claude-code" {
 		return nil, ""
@@ -36,9 +39,6 @@ func ClaudeCodeFromEnv(workDir string, reg *mcpbridge.Registry) (*ClaudeCodeBack
 	key := strings.TrimSpace(os.Getenv("ARTEX_CC_API_KEY"))
 	if key == "" {
 		key = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
-	}
-	if key == "" {
-		return nil, "claude-code worker backend disabled: set ARTEX_CC_API_KEY (or ANTHROPIC_API_KEY)"
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -63,8 +63,8 @@ func ClaudeCodeFromEnv(workDir string, reg *mcpbridge.Registry) (*ClaudeCodeBack
 			Effort:       envOr("ARTEX_CC_EFFORT", defaultCCEffort),
 			MaxBudgetUSD: budget,
 			ConfigDir:    configDir,
-			Env:          []string{"ANTHROPIC_API_KEY=" + key},
 		},
+		APIKey:         key,
 		Registry:       reg,
 		BridgeURL:      strings.TrimRight(envOr("ARTEX_CC_BRIDGE_URL", defaultCCBridgeBaseURL), "/"),
 		HookCmd:        []string{exe, "cc-hook"},

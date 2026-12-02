@@ -68,6 +68,13 @@ const (
 // and CacheReadTokens maps cache_read_input_tokens.
 type Usage struct{ InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens int }
 
+// ModelUsage is one model's share of a run, from result.modelUsage. It is the
+// only place an advisor model's tokens appear (they are not in result.usage).
+type ModelUsage struct {
+	Usage
+	CostUSD float64
+}
+
 // Event is one decoded stream-json item, delivered to the onEvent callback in
 // stream order.
 type Event struct {
@@ -93,6 +100,8 @@ type Result struct {
 	NumTurns   int
 	SessionID  string
 	Usage      Usage
+	// ModelUsage is keyed by model id; nil when the CLI did not report it.
+	ModelUsage map[string]ModelUsage
 	ExitCode   int
 	Stderr     string // last 4 KiB
 }
@@ -537,6 +546,16 @@ type envelope struct {
 	NumTurns     int        `json:"num_turns"`
 	SessionID    string     `json:"session_id"`
 	Usage        *wireUsage `json:"usage"`
+	// modelUsage uses camelCase keys, unlike usage.
+	ModelUsage map[string]wireModelUsage `json:"modelUsage"`
+}
+
+type wireModelUsage struct {
+	InputTokens              int     `json:"inputTokens"`
+	OutputTokens             int     `json:"outputTokens"`
+	CacheReadInputTokens     int     `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens int     `json:"cacheCreationInputTokens"`
+	CostUSD                  float64 `json:"costUSD"`
 }
 
 type wireUsage struct {
@@ -634,6 +653,20 @@ func (d *decoder) handle(line []byte) bool {
 		}
 		if env.Usage != nil {
 			res.Usage = env.Usage.toUsage()
+		}
+		for model, mu := range env.ModelUsage {
+			if res.ModelUsage == nil {
+				res.ModelUsage = make(map[string]ModelUsage, len(env.ModelUsage))
+			}
+			res.ModelUsage[model] = ModelUsage{
+				Usage: Usage{
+					InputTokens:      mu.InputTokens,
+					OutputTokens:     mu.OutputTokens,
+					CacheReadTokens:  mu.CacheReadInputTokens,
+					CacheWriteTokens: mu.CacheCreationInputTokens,
+				},
+				CostUSD: mu.CostUSD,
+			}
 		}
 		d.attempt.result = res
 		// A session-flag rejection is retried; do not surface its result.

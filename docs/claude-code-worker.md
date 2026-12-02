@@ -36,11 +36,11 @@ login path.
 |---|---|---|
 | `ARTEX_WORKER_BACKEND` | `norma` | `claude-code` switches every worker to this backend. |
 | `ARTEX_CC_BIN` | `claude` | Path to the CLI. Pin the version in deployment. |
-| `ARTEX_CC_MODEL` | `claude-opus-5-5` | `--model`. |
+| `ARTEX_CC_MODEL` | `claude-opus-5-5` | `--model` when the worker's resolved LLM profile is not Anthropic-format or has no key; otherwise that profile's model is used (`docs/advisor-model.md` §5.3). |
 | `ARTEX_CC_EFFORT` | `high` | `--effort`. |
 | `ARTEX_CC_MAX_BUDGET_USD` | `5` | `--max-budget-usd` per intent run. |
 | `ARTEX_CC_CONFIG_DIR` | `<workDir>/claude-code` | `CLAUDE_CONFIG_DIR` for every child. Must be persistent. |
-| `ARTEX_CC_API_KEY` | falls back to `ANTHROPIC_API_KEY` | Passed to the child as `ANTHROPIC_API_KEY`. Required: without it, the backend refuses to start and the worker stays on norma. |
+| `ARTEX_CC_API_KEY` | falls back to `ANTHROPIC_API_KEY` | Fallback key, passed to the child as `ANTHROPIC_API_KEY` when the worker's resolved LLM profile is not Anthropic-format or has no key (an Anthropic profile supplies its own key and base URL). Optional: the backend starts without it, and a run with no key from either source fails with a clear error. |
 | `ARTEX_CC_SUBAGENTS` | `0` | `1` enables the `Agent` tool and the bundled `--agents` definitions. |
 | `ARTEX_CC_HOOK_TIMEOUT_SEC` | `900` | Hook command timeout. Must exceed the guard's human-approval wait. |
 | `ARTEX_CC_BRIDGE_URL` | `http://127.0.0.1:8787` | Loopback base URL of this ARTEX server, used by the child for MCP and the hook relay. Set it when `-addr` is not the default. |
@@ -260,7 +260,9 @@ activity carries the token usage from `Result.Usage`.
 ### 4.6 Server wiring
 
 - Read the config in `New` before `ScrubSecretEnv`. If the backend is
-  `claude-code` but no key or no binary is found, log it and stay on norma.
+  `claude-code` but no binary is found, log it and stay on norma. A missing
+  env key is not fatal: the key can come from the worker's LLM profile per run
+  (§3, `docs/advisor-model.md` §5.3).
 - One `mcpbridge.Registry`, mounted on the root mux at `/api/cc-bridge/`
   (outside the JWT middleware); the child reaches it at `ARTEX_CC_BRIDGE_URL`.
 - Every `Worker` the resolver builds gets `SetClaudeCode(...)` when enabled.

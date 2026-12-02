@@ -95,6 +95,9 @@ type Worker struct {
 	// cc, when set, runs intents on a headless Claude Code session instead of a
 	// norma session (docs/claude-code-worker.md). nil = norma (default).
 	cc *ClaudeCodeBackend
+	// advisorFn resolves the advisor model per run (docs/advisor-model.md); nil
+	// or ok=false = no advisor tool.
+	advisorFn AdvisorResolver
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -125,6 +128,10 @@ func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 // model path (true = non-streaming). nil/unset = streaming (default). Read per
 // run so a profile or task-chain toggle takes effect without rebuilding.
 func (w *Worker) SetNonStreaming(fn func() bool) { w.nonStreamingFn = fn }
+
+// SetAdvisor wires the advisor resolver; read per run. The Claude Code backend
+// uses its native advisor instead (ClaudeCodeBackend.Resolve).
+func (w *Worker) SetAdvisor(fn AdvisorResolver) { w.advisorFn = fn }
 
 func (w *Worker) nonStreaming() bool { return w.nonStreamingFn != nil && w.nonStreamingFn() }
 
@@ -427,6 +434,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
 	// are kept as usual.
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
+	// Advisor (norma path only: Claude Code gets its native advisor, and the tool
+	// would otherwise be exported over MCP next to it).
+	var advisor *AdvisorTool
+	if w.cc == nil {
+		if advisor = advisorToolFor(w.advisorFn, w.tx); advisor != nil {
+			base = append(base, advisor)
+		}
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
@@ -482,6 +497,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	sysBody += "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
 	system, boundary := deferredSystem(sysBody, def)
+	if advisor != nil {
+		advisor.SetBrief(sysBody)
+	}
 	// The task-level deadline (injected via ctx) clamps this run's wall-clock budget +
 	// decides the wrap-up prompt (see taskclock.go).
 	tc := taskClockFrom(ctx)
@@ -498,7 +516,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			name: name, tsx: tsx, tools: tools, sysBody: sysBody,
 			overview: overview, runDir: runDir, maxDur: maxDur, intent: intent,
 			sessKey: WorkerSessionID(ts.ID(), intent.ID), hooks: hooks, emit: emit,
-			requestID: requestID, message: message,
+			requestID: requestID, message: message, taskID: taskID,
 		})
 	}
 	opts := agentcore.Options{

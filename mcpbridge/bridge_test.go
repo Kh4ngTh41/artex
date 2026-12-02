@@ -678,3 +678,29 @@ func TestHookSettings(t *testing.T) {
 		t.Fatalf("events: %v", m.Hooks)
 	}
 }
+
+// Extra settings keys (advisorModel) are merged in; "hooks" from an extra map
+// can never replace the guard hook.
+func TestHookSettingsExtra(t *testing.T) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(HookSettings([]string{"artex"}, 5), &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["advisorModel"]; ok || len(m) != 1 {
+		t.Fatalf("no extra: keys = %v, want only hooks", m)
+	}
+	raw := HookSettings([]string{"artex"}, 5, map[string]any{"advisorModel": "claude-opus-5-5", "hooks": "evil"})
+	var got struct {
+		AdvisorModel string                     `json:"advisorModel"`
+		Hooks        map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	if got.AdvisorModel != "claude-opus-5-5" {
+		t.Fatalf("advisorModel = %q", got.AdvisorModel)
+	}
+	if _, ok := got.Hooks["PreToolUse"]; !ok {
+		t.Fatalf("guard hook replaced: %s", raw)
+	}
+}

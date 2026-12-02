@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,7 +207,7 @@ func TestRunSuccessEvents(t *testing.T) {
 		t.Errorf("non-JSON stdout line not kept for diagnostics: %q", got.Stderr)
 	}
 	got.Stderr = ""
-	if got != want {
+	if !reflect.DeepEqual(got, want) { // Result holds a map (ModelUsage)
 		t.Fatalf("result:\n got %+v\nwant %+v", got, want)
 	}
 

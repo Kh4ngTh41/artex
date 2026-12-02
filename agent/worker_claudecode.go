@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,8 +36,75 @@ type ClaudeCodeBackend struct {
 	HookCmd        []string // e.g. [/path/to/artex cc-hook]; url and token are appended per run
 	HookTimeoutSec int
 	Subagents      bool
-	// PG receives one llm_usage row per run (token stats); nil = budget metering only.
+	// PG receives the run's llm_usage rows (token stats); nil = budget metering only.
 	PG *db.DB
+	// APIKey is the env fallback key (ARTEX_CC_API_KEY, else ANTHROPIC_API_KEY);
+	// "" = none. Config.Env never carries it: claudeRunConfig sets the key per run.
+	APIKey string
+	// Resolve returns the worker's resolved main and advisor LLM profiles for one
+	// run of taskID (docs/advisor-model.md §5.3). nil = env settings only.
+	Resolve func(ctx context.Context, taskID int64) ClaudeCodeModels
+}
+
+// ClaudeCodeModels is what the server resolved for one Claude Code worker run.
+// Main follows the worker's usual precedence (agent binding → task chain →
+// global); Advisor is the worker's advisor profile.
+type ClaudeCodeModels struct {
+	Main      Config
+	MainOK    bool
+	Advisor   Config
+	AdvisorOK bool
+}
+
+// defaultAnthropicBaseURL is the endpoint the CLI uses without ANTHROPIC_BASE_URL.
+const defaultAnthropicBaseURL = "https://api.anthropic.com"
+
+// claudeRunSettings is the per-run model, key and endpoint choice.
+type claudeRunSettings struct {
+	cfg          claudecode.Config
+	advisorModel string // "" = no advisorModel in --settings
+	apiHost      string // host of a non-default ANTHROPIC_BASE_URL; "" = default endpoint
+	// advisorIgnored names a bound advisor profile this backend cannot use.
+	advisorIgnored string
+}
+
+// claudeRunConfig applies the resolved profiles to the backend config for one
+// run. An Anthropic-format main profile with a key supplies the model, the key
+// and a non-default base URL; otherwise the env settings (ARTEX_CC_MODEL and
+// envKey) apply. No key from either source is an error. An Anthropic-format
+// advisor profile becomes advisorModel; any other advisor is reported in
+// advisorIgnored.
+func claudeRunConfig(base claudecode.Config, envKey string, m ClaudeCodeModels) (claudeRunSettings, error) {
+	out := claudeRunSettings{cfg: base}
+	out.cfg.Env = append([]string(nil), base.Env...)
+	key, baseURL := strings.TrimSpace(envKey), ""
+	if m.MainOK && m.Main.Format == llm.FormatAnthropic && strings.TrimSpace(m.Main.APIKey) != "" {
+		key = strings.TrimSpace(m.Main.APIKey)
+		if model := strings.TrimSpace(m.Main.Model); model != "" {
+			out.cfg.Model = model
+		}
+		if u := strings.TrimRight(strings.TrimSpace(m.Main.BaseURL), "/"); u != "" && u != defaultAnthropicBaseURL {
+			baseURL = u
+		}
+	}
+	if key == "" {
+		return out, errors.New("no Anthropic API key: bind an Anthropic-format LLM profile to the worker agent, or set ARTEX_CC_API_KEY (or ANTHROPIC_API_KEY)")
+	}
+	out.cfg.Env = append(out.cfg.Env, "ANTHROPIC_API_KEY="+key)
+	if baseURL != "" {
+		out.cfg.Env = append(out.cfg.Env, "ANTHROPIC_BASE_URL="+baseURL)
+		if u, err := url.Parse(baseURL); err == nil {
+			out.apiHost = u.Hostname()
+		}
+	}
+	if m.AdvisorOK {
+		if m.Advisor.Format == llm.FormatAnthropic && strings.TrimSpace(m.Advisor.Model) != "" {
+			out.advisorModel = strings.TrimSpace(m.Advisor.Model)
+		} else {
+			out.advisorIgnored = m.Advisor.Provider() + " / " + m.Advisor.Model
+		}
+	}
+	return out, nil
 }
 
 // SetClaudeCode switches this worker to the Claude Code backend; nil keeps norma.
@@ -78,6 +147,7 @@ type claudeRun struct {
 	emit      func(db.Activity)
 	requestID string
 	message   string
+	taskID    int64
 }
 
 // claudeTranscriptPath returns the session transcript if one exists.
@@ -147,7 +217,26 @@ func (w *Worker) executeClaudeCode(ctx context.Context, r claudeRun) (harness.Te
 	})
 	defer revoke()
 
-	cfg := cc.Config
+	var models ClaudeCodeModels
+	if cc.Resolve != nil {
+		models = cc.Resolve(ctx, r.taskID)
+	}
+	run, err := claudeRunConfig(cc.Config, cc.APIKey, models)
+	if err != nil {
+		rerr := fmt.Errorf("claude code: %w", err)
+		if r.emit != nil {
+			intentID := r.intent.ID
+			r.emit(db.Activity{Kind: "result", IsError: true, NodeID: &intentID, Worker: r.name,
+				Summary: "execution error: " + firstLine(rerr.Error(), 400), Detail: rerr.Error()})
+		}
+		// No terminal reason, as for an unreadable transcript: the engine blocks
+		// the intent without model_error reruns that would fail the same way.
+		return "", r.tsx.Writes(), rerr
+	}
+	if run.advisorIgnored != "" {
+		log.Printf("[claude-code] intent %d: advisor profile %s is not Anthropic-format; running without an advisor", r.intent.ID, run.advisorIgnored)
+	}
+	cfg := run.cfg
 	cfg.BuiltinTools = append([]string(nil), claudeBuiltinTools...)
 	cfg.DisallowedTools = append([]string(nil), claudeDisallowedTools...)
 	if cc.Subagents {
@@ -157,21 +246,28 @@ func (w *Worker) executeClaudeCode(ctx context.Context, r claudeRun) (harness.Te
 	// Bash goes through the recording proxy, but the CLI's own API traffic and
 	// the loopback MCP/hook calls must not: NO_PROXY keeps the API key out of the
 	// traffic store and the bridge reachable.
-	cfg.Env = append(append([]string(nil), cfg.Env...), proxyEnv(w.proxyAddr, w.proxyCACert)...)
+	cfg.Env = append(cfg.Env, proxyEnv(w.proxyAddr, w.proxyCACert)...)
 	if w.proxyAddr != "" {
 		noProxy := "127.0.0.1,localhost,::1,api.anthropic.com,.anthropic.com"
+		if run.apiHost != "" { // a profile's ANTHROPIC_BASE_URL: keep its key out of the proxy too
+			noProxy += "," + run.apiHost
+		}
 		cfg.Env = append(cfg.Env, "NO_PROXY="+noProxy, "no_proxy="+noProxy)
 	}
 
 	hookCmd := append(append([]string(nil), cc.HookCmd...), cc.BridgeURL+"/api/cc-bridge/hook", token)
 	sessUUID := claudecode.SessionUUID(r.sessKey)
+	var extraSettings map[string]any
+	if run.advisorModel != "" {
+		extraSettings = map[string]any{"advisorModel": run.advisorModel}
+	}
 	spec := claudecode.RunSpec{
 		SessionKey:   r.sessKey,
 		WorkDir:      r.runDir,
 		SystemAppend: r.sysBody + claudeToolHint,
 		Prompt:       claudePrompt(r.overview, claudeTranscriptPath(cfg.ConfigDir, sessUUID), r.requestID, r.message),
 		MCPConfig:    mcpbridge.MCPConfig(cc.BridgeURL, token),
-		Settings:     mcpbridge.HookSettings(hookCmd, cc.HookTimeoutSec),
+		Settings:     mcpbridge.HookSettings(hookCmd, cc.HookTimeoutSec, extraSettings),
 		Timeout:      r.maxDur,
 	}
 
@@ -191,9 +287,9 @@ func (w *Worker) executeClaudeCode(ctx context.Context, r claudeRun) (harness.Te
 		if rerr != nil {
 			status = "error"
 		}
-		// Meter the run like a norma worker's calls: llm_usage row + task/intent budget.
-		llmrec.RecordExternal(transcript.WithSessionID(ctx, r.sessKey), w.cc.PG, cfg.Model, "claude-code",
-			claudeUsage(res.Usage), res.NumTurns, int(time.Since(started).Milliseconds()), status)
+		// Meter the run like a norma worker's calls: llm_usage rows + task/intent budget.
+		llmrec.RecordExternalModels(transcript.WithSessionID(ctx, r.sessKey), w.cc.PG, "claude-code",
+			claudeModelUsage(res, cfg.Model), cfg.Model, res.NumTurns, int(time.Since(started).Milliseconds()), status)
 	}
 	return reason, r.tsx.Writes(), rerr
 }
@@ -315,6 +411,20 @@ func (m *claudeActivityMapper) finish(res *claudecode.Result, reason harness.Ter
 	}
 	m.emit(activityWithUsage(db.Activity{Kind: "result", IsError: err != nil,
 		Summary: firstLine(summary, 400), Detail: summary}, usage))
+}
+
+// claudeModelUsage returns the run's tokens per model: result.modelUsage when
+// the CLI reported it (it includes the advisor model, whose tokens are not in
+// result.usage), else result.usage under the configured model.
+func claudeModelUsage(res *claudecode.Result, model string) map[string]llm.Usage {
+	if len(res.ModelUsage) == 0 {
+		return map[string]llm.Usage{model: claudeUsage(res.Usage)}
+	}
+	out := make(map[string]llm.Usage, len(res.ModelUsage))
+	for m, mu := range res.ModelUsage {
+		out[m] = claudeUsage(mu.Usage)
+	}
+	return out
 }
 
 func claudeUsage(u claudecode.Usage) llm.Usage {

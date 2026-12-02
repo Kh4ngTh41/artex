@@ -234,6 +234,12 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 // the caller. If failover switches profiles, the change takes effect on the next
 // agent run (a fresh Session is built per run in captureRun).
 func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
+	return r.activeCfgFor(context.Background())
+}
+
+// activeCfgFor is activeCfg honoring a per-run profile pin on ctx, the way
+// currentFor does: the pin only applies when it belongs to the task's chain.
+func (r *taskLLMRuntime) activeCfgFor(ctx context.Context) (agent.Config, bool) {
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return agent.Config{}, false
@@ -246,7 +252,16 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 		return cfg, true
 	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
+		id := *pt.ActiveLLMProfileID
+		if pin, ok := llmProfilePinFrom(ctx); ok && pin != id {
+			for _, chainID := range pt.LLMProfileIDs {
+				if chainID == pin {
+					id = pin
+					break
+				}
+			}
+		}
+		if _, cfg, ok := r.s.providerForProfile(id); ok {
 			return cfg, true
 		}
 	}
@@ -254,6 +269,17 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 		return cfg, true
 	}
 	return agent.Config{}, false
+}
+
+// claudeCodeModels resolves the Claude Code worker's main profile (the worker
+// role's usual precedence, via activeCfgFor) and its advisor profile for one run
+// (docs/advisor-model.md §5.3). Wired as ClaudeCodeBackend.Resolve.
+func (s *Server) claudeCodeModels(ctx context.Context, taskID int64) agent.ClaudeCodeModels {
+	var out agent.ClaudeCodeModels
+	rt := &taskLLMRuntime{s: s, taskID: strconv.FormatInt(taskID, 10), agentKey: "worker"}
+	out.Main, out.MainOK = rt.activeCfgFor(ctx)
+	_, out.Advisor, out.AdvisorOK = s.advisorFor("worker")
+	return out
 }
 
 // nonStreaming reports whether the task's currently-active LLM source is set to
@@ -684,6 +710,22 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 	return s.poolForBinding(*id, prov, cfg), cfg, true
 }
 
+// advisorFor resolves the advisor model bound to agentKey
+// (agents.advisor_llm_profile_id, docs/advisor-model.md §5.1). The provider comes
+// from providerForProfile, so it is already wrapped by llmrec: advisor calls land
+// in llm_usage and reach the run budget through the ctx usage sink. ok=false when
+// no advisor is bound or the profile no longer builds.
+func (s *Server) advisorFor(agentKey string) (llm.Provider, agent.Config, bool) {
+	if s.m.pg == nil || agentKey == "" {
+		return nil, agent.Config{}, false
+	}
+	a, err := s.m.pg.GetAgentByKey(agentKey)
+	if err != nil || a == nil || a.AdvisorLLMProfileID == nil {
+		return nil, agent.Config{}, false
+	}
+	return s.providerForProfile(*a.AdvisorLLMProfileID)
+}
+
 // globalProvider returns the process-wide provider (persisted active profile or
 // environment config) — the last resort once a role has neither a binding nor a
 // task chain.
@@ -755,6 +797,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if s.ccBackend != nil {
 		wk.SetClaudeCode(s.ccBackend) // run intents on headless Claude Code (ARTEX_WORKER_BACKEND=claude-code)
 	}
+	wk.SetAdvisor(func() (llm.Provider, agent.Config, bool) { return s.advisorFor("worker") })
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
@@ -766,6 +809,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // operation-constraint injection into the planner (configurable, on by default)
+	pl.SetAdvisor(func() (llm.Provider, agent.Config, bool) { return s.advisorFor("planner") })
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
@@ -782,6 +826,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work: real-time course correction on running work by a human
+	main.SetAdvisor(func() (llm.Provider, agent.Config, bool) { return s.advisorFor("mainagent") })
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,

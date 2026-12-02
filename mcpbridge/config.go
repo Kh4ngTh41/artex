@@ -21,8 +21,10 @@ func MCPConfig(baseURL, token string) []byte {
 }
 
 // HookSettings returns the --settings JSON that runs hookCmd for every
-// PreToolUse and PostToolUse event.
-func HookSettings(hookCmd []string, timeoutSec int) []byte {
+// PreToolUse and PostToolUse event. Keys from extra (e.g. "advisorModel") are
+// merged in first; "hooks" is always set last, so no extra key can replace the
+// fail-closed guard hook.
+func HookSettings(hookCmd []string, timeoutSec int, extra ...map[string]any) []byte {
 	quoted := make([]string, len(hookCmd))
 	for i, a := range hookCmd {
 		quoted[i] = shellQuote(a)
@@ -35,9 +37,14 @@ func HookSettings(hookCmd []string, timeoutSec int) []byte {
 			"timeout": timeoutSec,
 		}},
 	}}
-	out, _ := json.Marshal(map[string]any{
-		"hooks": map[string]any{"PreToolUse": group, "PostToolUse": group},
-	})
+	settings := map[string]any{}
+	for _, m := range extra {
+		for k, v := range m {
+			settings[k] = v
+		}
+	}
+	settings["hooks"] = map[string]any{"PreToolUse": group, "PostToolUse": group}
+	out, _ := json.Marshal(settings)
 	return out
 }
 

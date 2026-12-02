@@ -280,6 +280,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.ccRegistry = mcpbridge.NewRegistry()
 	if cc, reason := agent.ClaudeCodeFromEnv(m.dir, s.ccRegistry); cc != nil {
 		cc.PG = m.PG()
+		cc.Resolve = s.claudeCodeModels // per run: the worker's main and advisor LLM profiles
 		s.ccBackend = cc
 		log.Printf("[engine] worker backend: claude-code (%s, model %s, config %s)", cc.Config.Bin, cc.Config.Model, cc.Config.ConfigDir)
 	} else if reason != "" {

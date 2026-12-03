@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -141,7 +142,7 @@ func (s *Server) interceptCreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req interceptRuleReq
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -169,7 +170,7 @@ func (s *Server) interceptUpdateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req interceptRuleReq
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -217,7 +218,7 @@ func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -400,7 +401,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Decision string `json:"decision"` // "allowed" | "denied"
 	}
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -423,10 +424,17 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	resp := map[string]any{"ok": true}
+	if req.Decision == "allowed" && s.sandboxMode == sandbox.ModeRequired {
+		resp["sandbox_egress_note"] = sandboxGateApprovalNote
+	}
+	writeJSON(w, 200, resp)
 }
 
 // maxBatchDecide bounds one batch decision request.
+
+const sandboxGateApprovalNote = "Target-gate approval clears the tool approval gate only; in ARTEX_SANDBOX=required mode, worker egress still requires an operator-approved Task Scope entry (POST /api/tasks/{id}/scope) or task allow rule."
+
 const maxBatchDecide = 100
 
 type batchDecideResult struct {
@@ -445,7 +453,7 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 		IDs      []int64 `json:"ids"`
 		Decision string  `json:"decision"` // "allowed" | "denied"
 	}
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -481,7 +489,11 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, res)
 	}
-	writeJSON(w, 200, map[string]any{"decided": decided, "failed": len(ids) - decided, "results": results})
+	resp := map[string]any{"decided": decided, "failed": len(ids) - decided, "results": results}
+	if req.Decision == "allowed" && decided > 0 && s.sandboxMode == sandbox.ModeRequired {
+		resp["sandbox_egress_note"] = sandboxGateApprovalNote
+	}
+	writeJSON(w, 200, resp)
 }
 
 // alwaysAllowPriority places "always allow" rules below every default and
@@ -647,7 +659,7 @@ func (s *Server) targetGateSetExemptions(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Exemptions []db.TargetExemption `json:"exemptions"`
 	}
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -697,7 +709,7 @@ func (s *Server) interceptSetToolConfig(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		EnabledTools []string `json:"enabled_tools"`
 	}
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -722,7 +734,7 @@ func (s *Server) interceptGetJudgeConfig(w http.ResponseWriter, r *http.Request)
 // interceptSetJudgeConfig persists the judge configuration.
 func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request) {
 	var req intercept.JudgeConfig
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strconv"
 	"time"
 
@@ -64,6 +65,30 @@ type TaskDTO struct {
 	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	// Planner recovery state; task detail only, absent without a planner_progress row.
+	Planning *PlanningDTO `json:"planning,omitempty"`
+}
+
+// PlanningDTO is a task's planner_progress row: state, why, the consecutive
+// failures on unchanged input, and when planning is next checked (null when
+// it waits for new input or a Resume).
+type PlanningDTO struct {
+	State       string  `json:"state"`
+	Reason      string  `json:"reason"`
+	Failures    int     `json:"failures"`
+	NextCheckAt *string `json:"next_check_at"`
+}
+
+func planningDTO(p db.PlanningProgress) *PlanningDTO {
+	if p.State == "" {
+		return nil
+	}
+	out := &PlanningDTO{State: p.State, Reason: p.Reason, Failures: p.Failures}
+	if p.NextCheck != nil {
+		next := rfc3339(*p.NextCheck)
+		out.NextCheckAt = &next
+	}
+	return out
 }
 
 // FindingSeverityDTO is the per-severity finding count shown in the task list (critical/high/medium/low).
@@ -139,7 +164,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		LLMProfileID:       llmState.ProfileID,
 		LLMProfileIDs:      profileIDs,
 		ActiveLLMProfileID: llmState.ActiveID,
-		LLMRotate:          t.LLMRotate,
+		LLMRotate:          llmState.Rotate,
 		LLMFailoverState:   llmState.FailoverState,
 		LLMFailoverReason:  llmState.FailoverReason,
 		SourceTaskIDs:      sourceIDs,
@@ -168,6 +193,7 @@ type TrafficExchangeDTO struct {
 	Status      int    `json:"status"`
 	ContentType string `json:"content_type"`
 	RespLen     int    `json:"resp_len"`
+	Rewritten   bool   `json:"rewritten"`
 }
 
 func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
@@ -182,6 +208,7 @@ func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
 			Status:      e.Status,
 			ContentType: e.ContentType,
 			RespLen:     e.RespLen,
+			Rewritten:   e.Rewritten,
 		})
 	}
 	return out
@@ -327,15 +354,16 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 
-	ID        string `json:"id"`
-	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
-	VulnClass string `json:"vulnclass"`
-	Name      string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
-	Severity  string `json:"severity"`       // critical | high | medium | low
-	Status    string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	Summary   string `json:"summary"`
-	Evidence  string `json:"evidence"`
-	Report    string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	ID          string `json:"id"`
+	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
+	VulnClass   string `json:"vulnclass"`
+	Name        string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
+	Severity    string `json:"severity"`       // critical | high | medium | low
+	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Summary     string `json:"summary"`
+	Evidence    string `json:"evidence"`
+	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -369,7 +397,7 @@ func assetLabel(a *db.Asset) string {
 		return a.Domain
 	case a.IP != "":
 		if a.Port != nil && *a.Port > 0 {
-			return fmt.Sprintf("%s:%d", a.IP, *a.Port)
+			return net.JoinHostPort(a.IP, strconv.Itoa(*a.Port))
 		}
 		return a.IP
 	case a.AppName != "":
@@ -461,6 +489,10 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 	if status == "" {
 		status = db.FindingPending
 	}
+	reportState := f.ReportState
+	if reportState == "" {
+		reportState = db.FindingReportNone
+	}
 	d := FindingDTO{
 		ID:           i64s(f.ID),
 		FindingID:    i64s(f.ID),
@@ -468,14 +500,15 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
-		VulnClass: f.VulnClass,
-		Name:      f.Name,
-		Severity:  f.Severity,
-		Status:    status,
-		Summary:   f.Summary,
-		Evidence:  f.Evidence,
-		Report:    f.Report,
-		TS:        rfc3339(f.CreatedAt),
+		VulnClass:   f.VulnClass,
+		Name:        f.Name,
+		Severity:    f.Severity,
+		Status:      status,
+		ReportState: reportState,
+		Summary:     f.Summary,
+		Evidence:    f.Evidence,
+		Report:      f.Report,
+		TS:          rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {
@@ -640,11 +673,17 @@ type LLMProfileDTO struct {
 	SessionHeaderKey string `json:"session_header_key"`
 	// Custom User-Agent: when non-empty, every outbound LLM request overrides its
 	// User-Agent header with this value. '' = do not override (keep the default UA).
-	UserAgent string `json:"user_agent"`
+	UserAgent        string `json:"user_agent"`
+	CustomHeadersSet bool   `json:"custom_headers_set"`
 	// This profile's retry overrides (connect / empty response / same-provider safe
 	// window). Per item attempts: 0=inherit the global policy | -1=disable that retry
 	// layer | >0=count; interval_ms: 0=default exponential backoff | >0=use that fixed millisecond interval. All zero = fully follow the global policy, i.e. the historical behavior.
 	Retry db.RetryOverride `json:"retry"`
+	// Cost ledger prices, EUR per 1M tokens; 0 = unset.
+	PriceInputPerM      float64 `json:"price_input_per_m"`
+	PriceOutputPerM     float64 `json:"price_output_per_m"`
+	PriceCacheReadPerM  float64 `json:"price_cache_read_per_m"`
+	PriceCacheWritePerM float64 `json:"price_cache_write_per_m"`
 }
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
@@ -670,7 +709,13 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		MaxTokensField:   p.MaxTokensField,
 		SessionHeaderKey: p.SessionHeaderKey,
 		UserAgent:        p.UserAgent,
+		CustomHeadersSet: p.CustomHeaders != "",
 		Retry:            p.Retry,
+
+		PriceInputPerM:      p.PriceInputPerM,
+		PriceOutputPerM:     p.PriceOutputPerM,
+		PriceCacheReadPerM:  p.PriceCacheReadPerM,
+		PriceCacheWritePerM: p.PriceCacheWritePerM,
 	}
 }
 

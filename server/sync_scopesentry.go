@@ -124,7 +124,7 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 		URL    string `json:"url"`
 		APIKey string `json:"api_key"`
 	}
-	_ = decode(r, &body) // empty body = just create the placeholder
+	_ = decode(w, r, &body) // empty body = just create the placeholder
 	body.URL = strings.TrimSpace(body.URL)
 	body.APIKey = strings.TrimSpace(body.APIKey)
 
@@ -266,7 +266,7 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req ssSyncReq
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, "invalid JSON: "+err.Error())
 		return
 	}
@@ -317,7 +317,9 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 						companies = append(companies, name)
 						madeCompany = true
 						if len(roots) > 0 {
-							cs.AddScope(cid, roots, "scopesentry:"+name)
+							// Imported from ScopeSentry, not entered by the operator:
+							// attributes assets but grants no sandbox egress.
+							cs.AddScope(cid, roots, "scopesentry:"+name, false)
 						}
 					}
 				}
@@ -376,7 +378,7 @@ func (s *Server) ssProjectMeta(ctx context.Context, cl *mcphttp.Client, projectI
 	if err := json.Unmarshal([]byte(text), &p); err != nil {
 		return "", nil, err
 	}
-	for _, line := range strings.Split(p.Target, "\n") {
+	for line := range strings.SplitSeq(p.Target, "\n") {
 		if t := strings.TrimSpace(line); t != "" {
 			roots = append(roots, t)
 		}

@@ -43,6 +43,28 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+
+export function getMockTargetGatePosture(
+  tasks: readonly (Pick<Task, "status" | "target_gate"> & { target_gate_opt_out?: boolean })[],
+) {
+  let ungated = 0;
+  let explicitOptOut = 0;
+  for (const task of tasks) {
+    if (task.status === "done" || task.status === "failed" || task.status === "timeout") continue;
+    if (typeof task.target_gate !== "boolean" || typeof task.target_gate_opt_out !== "boolean") {
+      throw new Error("Unknown target gate state in mock task");
+    }
+    if (!task.target_gate) {
+      ungated++;
+      if (task.target_gate_opt_out) explicitOptOut++;
+    }
+  }
+  return {
+    ungated_unfinished_tasks: ungated,
+    explicit_opt_out_tasks: explicitOptOut,
+    observed_at: new Date().toISOString(),
+  };
+}
 const mockFindings = structuredClone(D.findings);
 const mockLLMRecords = structuredClone(D.llmRecords);
 const mockTaskTemplates = structuredClone(D.taskTemplates);
@@ -66,7 +88,9 @@ interface MockBindingSeed {
 // Preset traffic evidence per finding (finding id → bound captures). Requests are chosen to match the finding semantics,
 // so the "Related traffic" section of the demo detail page looks realistic.
 const mockFindingTrafficSeeds: Record<string, MockBindingSeed[]> = {
-  "f-1": [{ traffic_id: "x-2", role: "proof", note: "q parameter injection payload; the response echoes the MSSQL error." }],
+  "f-1": [
+    { traffic_id: "x-2", role: "proof", note: "q parameter injection payload; the response echoes the MSSQL error." },
+  ],
   "f-2": [
     { traffic_id: "x-8", role: "baseline", note: "Own order id=1001, as a normal baseline." },
     { traffic_id: "x-9", role: "proof", note: "Changing id=1002 reads another user's order without authorization." },
@@ -178,7 +202,8 @@ function advanceMockRetests() {
     if (Date.now() - Date.parse(retest.created_at) < 15000) continue;
     retest.status = "completed";
     retest.verdict = "inconclusive";
-    retest.summary = "The demo environment did not run real verification, so the finding's current status cannot be confirmed.";
+    retest.summary =
+      "The demo environment did not run real verification, so the finding's current status cannot be confirmed.";
     retest.evidence =
       "### Demo record\n\nLinked to the original finding. This environment has no real Agent connected and sent no requests to the target; run the retest in a real deployment.";
     retest.finished_at = new Date().toISOString();
@@ -275,7 +300,8 @@ function mockArchiveTask(taskID: string): MockTaskArchive {
           (archive.state === "archive_queued" || archive.state === "archiving"),
       ),
   );
-  if (dependent) throw new Error(`The task is directly inherited by unarchived task #${dependent.id} and cannot be archived yet`);
+  if (dependent)
+    throw new Error(`The task is directly inherited by unarchived task #${dependent.id} and cannot be archived yet`);
 
   const numericTaskID = mockArchiveTaskID(taskID);
   const assetIDs = mockAssets.filter((asset) => asset.task_ids.includes(numericTaskID)).map((asset) => asset.id);
@@ -358,7 +384,8 @@ function mockArchiveTask(taskID: string): MockTaskArchive {
 }
 
 function mockRestoreArchive(archive: MockTaskArchive): void {
-  if (archive.state !== "ready" && archive.state !== "restore_failed") throw new Error("the archive's current state cannot be restored");
+  if (archive.state !== "ready" && archive.state !== "restore_failed")
+    throw new Error("the archive's current state cannot be restored");
   archive.state = "restore_queued";
   archive.phase = "Waiting to restore";
   archive.progress = 0;
@@ -392,11 +419,13 @@ function mockRestoreArchive(archive: MockTaskArchive): void {
 }
 
 function mockDeleteArchive(archive: MockTaskArchive): void {
-  if (archive.state !== "ready" && archive.state !== "delete_failed") throw new Error("the archive's current state does not allow permanent deletion");
+  if (archive.state !== "ready" && archive.state !== "delete_failed")
+    throw new Error("the archive's current state does not allow permanent deletion");
   const dependent = mockTaskArchives.find(
     (candidate) => candidate.id !== archive.id && candidate.source_task_ids.includes(archive.task_id),
   );
-  if (dependent) throw new Error(`The archive is still depended on by task #${dependent.task_id} and cannot be permanently deleted`);
+  if (dependent)
+    throw new Error(`The archive is still depended on by task #${dependent.task_id} and cannot be permanently deleted`);
   archive.state = "delete_queued";
   archive.phase = "Waiting for permanent deletion";
   archive.progress = 0;
@@ -471,6 +500,8 @@ function mockFilterFindings(q: URLSearchParams): (typeof mockFindings)[number][]
   const taskID = q.get("task_id");
   if (severity) list = list.filter((finding) => finding.severity === severity);
   if (status) list = list.filter((finding) => finding.status === status);
+  const reportState = q.get("report_state");
+  if (reportState) list = list.filter((finding) => (finding.report_state ?? "none") === reportState);
   if (vulnclass) list = list.filter((finding) => finding.vulnclass === vulnclass);
   if (taskID === "__unassigned__") list = list.filter((finding) => !finding.task_id);
   else if (taskID) list = list.filter((finding) => finding.task_id === taskID);
@@ -1035,7 +1066,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         label: finding.name || finding.vulnclass,
         description: `${finding.severity} · ${finding.summary}`,
       })),
-      ...D.companies.map((company) => ({ kind: "company", id: company.id, label: company.name, description: "company" })),
+      ...D.companies.map((company) => ({
+        kind: "company",
+        id: company.id,
+        label: company.name,
+        description: "company",
+      })),
       ...D.assets.map((asset) => ({
         kind: asset.type,
         id: asset.id,
@@ -1071,6 +1107,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/status") return { initialized: true };
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
+  if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
@@ -1192,7 +1229,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const categoryID = typeof b.category_id === "number" ? b.category_id : undefined;
     const category = categoryID === undefined ? undefined : mockTaskCategories.find((item) => item.id === categoryID);
     if (categoryID !== undefined && !category) throw new Error("task category not found");
-    const created: Task = {
+    const requestedTargetGate = typeof b.target_gate === "boolean" ? b.target_gate : undefined;
+    const hasScope = companyIDs.length > 0 || (Array.isArray(b.intercept_rules) && b.intercept_rules.length > 0);
+    const created: Task & { target_gate_opt_out?: boolean } = {
       id,
       name: String(b.name ?? ""),
       category_id: category?.id,
@@ -1200,6 +1239,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       description: String(b.description ?? "New task"),
       goal: String(b.goal ?? ""),
       status: "created",
+      target_gate: requestedTargetGate ?? hasScope,
+      target_gate_opt_out: requestedTargetGate === false,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1213,6 +1254,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       tokens: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
       llm_profile_id: profileIDs[0],
       llm_profile_ids: profileIDs,
+      llm_rotate: b.llm_rotate === true,
       active_llm_profile_id: profileIDs[0],
       llm_failover_state: profileIDs.length ? "ready" : "default",
       source_task_ids: sourceTaskIDs,
@@ -1370,6 +1412,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const task = mockTasks.find((item) => item.id === seg[1]);
     if (!task) throw new Error("task not found");
     if (typeof b.name === "string") task.name = b.name.trim();
+    if (typeof b.target_gate === "boolean") {
+      task.target_gate = b.target_gate;
+      task.target_gate_opt_out = !b.target_gate;
+    }
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
@@ -1435,6 +1481,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const target = mockTasks.find((item) => item.id === seg[1]);
     if (target) {
       target.llm_profile_ids = ids;
+      if (typeof b.llm_rotate === "boolean") target.llm_rotate = b.llm_rotate;
       target.llm_profile_id = ids[0];
       target.active_llm_profile_id = activeID;
       target.llm_failover_state = ids.length ? "ready" : "default";
@@ -1624,6 +1671,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
 
   // ── Workspace file manager (demo: static sample tree; writes/creates/deletes hit the {ok:true} write fallback below) ──
+  // Empty notification fixtures keep the settings tabs usable in mock navigation tests.
+  if (path === "/notify/meta")
+    return {
+      kinds: [],
+      enabled: false,
+      public_base_url: "",
+      digest_interval_min: "10",
+      defaults: { digest_interval_min: 10 },
+      stats: { channels: 0, channels_on: 0, pending: 0, failed: 0, sent_today: 0, backlog_age_ms: 0 },
+    };
+  if (path === "/notify/channels") return { channels: [] };
+  if (path === "/notify/deliveries") return { deliveries: [], total: 0, page: 1, page_size: 50 };
   if (path === "/workspace/list") return D.workspaceList(q.get("path") ?? "");
   if (path === "/workspace/read") return D.workspaceRead(q.get("path") ?? "");
 
@@ -1668,7 +1727,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       const rules: CompanyScopeRule[] = b.scope.map((candidate, index) => {
         if (typeof candidate === "string") {
           const issue = classifyCompanyScopeLine(candidate, index + 1);
-          if (!issue.rule || issue.error) throw new Error(`Scope entry ${index + 1} is invalid: ${issue.error ?? "unrecognized"}`);
+          if (!issue.rule || issue.error)
+            throw new Error(`Scope entry ${index + 1} is invalid: ${issue.error ?? "unrecognized"}`);
           return issue.rule;
         }
         const item = candidate as { kind?: unknown; value?: unknown };
@@ -1748,7 +1808,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     }
     const ids = [...new Set(Array.isArray(b.asset_ids) ? b.asset_ids.map(Number) : [])];
     const sourceSummary = String(b.source_summary ?? "").trim();
-    if (ids.length === 0 || ids.length > 100 || !sourceSummary) throw new Error("select assets and fill in the source note");
+    if (ids.length === 0 || ids.length > 100 || !sourceSummary)
+      throw new Error("select assets and fill in the source note");
     const requestedAssets = ids.map((id) => mockAssets.find((asset) => asset.id === id));
     if (requestedAssets.some((asset) => !asset)) throw new Error("asset not found");
     const mutation: TaskAssetMutation = { requested: ids.length, attached: 0, existing: 0 };
@@ -1780,11 +1841,17 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     let mappings: Array<{ intentID: string; assetID: number; summary: string }> = [];
     if (seg[1] === "t-acme-web") {
       mappings = [
-        { intentID: "i3", assetID: 6, summary: "The admin feature enumeration intent was selected from the preceding subdomain finding" },
+        {
+          intentID: "i3",
+          assetID: 6,
+          summary: "The admin feature enumeration intent was selected from the preceding subdomain finding",
+        },
         { intentID: "i5", assetID: 3, summary: "The order API testing intent was selected from the API task goal" },
       ];
     } else if (seg[1] === "t-acme-api") {
-      mappings = [{ intentID: "i5", assetID: 3, summary: "The order API testing intent was selected from the API task goal" }];
+      mappings = [
+        { intentID: "i5", assetID: 3, summary: "The order API testing intent was selected from the API task goal" },
+      ];
     }
     const sourceTaskID = mockTaskAssetID(seg[1]) ?? 0;
     const assets: IntentAsset[] = mappings.flatMap((mapping) => {
@@ -1833,7 +1900,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (!company) throw new Error("company not found");
     const reset = b.reset === true;
     const scopeResult = mockScopeRows(company.id, b.scope, reset ? [] : (company.scope ?? []));
-    if (reset && scopeResult.invalid > 0) throw new Error("company scope contains invalid rules; the original scope was not overwritten");
+    if (reset && scopeResult.invalid > 0)
+      throw new Error("company scope contains invalid rules; the original scope was not overwritten");
     company.scope = reset ? scopeResult.rows : [...(company.scope ?? []), ...scopeResult.rows];
     return { added: scopeResult.rows.length, skipped: scopeResult.skipped, invalid: scopeResult.invalid };
   }
@@ -1877,6 +1945,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return {
       total: mockFindings.length,
       pending: mockFindings.filter((f) => f.status === "pending").length,
+      submitted: mockFindings.filter((f) => (f.report_state ?? "none") === "submitted").length,
+      accepted: mockFindings.filter((f) => f.report_state === "accepted").length,
       critical: mockFindings.filter((f) => f.severity === "critical").length,
       high: mockFindings.filter((f) => f.severity === "high").length,
       medium: mockFindings.filter((f) => f.severity === "medium").length,
@@ -1884,6 +1954,28 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       vulnclasses,
       tasks,
     };
+  }
+  if (path === "/exploration/findings/bulk-report-state" && m === "POST") {
+    const ids = Array.isArray(b.ids) ? b.ids : [];
+    const state = typeof b.report_state === "string" ? b.report_state : "";
+    let updated = 0;
+    let missing = 0;
+    const results = ids.map((id) => {
+      const key = String(id);
+      const f = mockFindings.find((item) => item.id === key);
+      if (!f) {
+        missing++;
+        return { id, found: false, changed: false };
+      }
+      const from = f.report_state ?? "none";
+      const changed = from !== state;
+      if (changed) {
+        f.report_state = state as typeof f.report_state;
+        updated++;
+      }
+      return { id, found: true, changed, from };
+    });
+    return { updated, missing, results };
   }
   if (path === "/exploration/findings/asset-tree") {
     const list = mockApplyAssetScope(mockFilterFindings(q), null);
@@ -2092,6 +2184,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (!f) return {};
     if (m === "PATCH") {
       if (typeof b.status === "string") f.status = b.status as typeof f.status;
+      if (typeof b.report_state === "string") f.report_state = b.report_state as typeof f.report_state;
       if (typeof b.severity === "string") f.severity = b.severity as typeof f.severity;
       if (typeof b.name === "string") f.name = b.name;
       if (typeof b.vulnclass === "string") f.vulnclass = b.vulnclass;
@@ -2230,13 +2323,32 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/traffic/hosts" && m === "DELETE") return { deleted: (b.hosts as unknown[])?.length ?? 0 };
   if (path === "/traffic/hosts") return { hosts: D.trafficHosts };
   if (path === "/traffic") return D.traffic;
-  if (path === "/traffic/exchange") return D.trafficDetail;
+  if (path === "/traffic/exchange") return D.trafficStreamDetails[q.get("id") ?? ""] ?? D.trafficDetail;
+  if (path === "/traffic/stream") {
+    const direction = (q.get("direction") ?? "").trim().toLowerCase();
+    if (direction && direction !== "c2s" && direction !== "s2c") throw new Error("invalid stream direction");
+    const items = (D.trafficStreamMessages[q.get("exchange") ?? ""] ?? []).filter(
+      (message) => !direction || message.direction === direction || message.direction === "meta",
+    );
+    const offset = Math.max(0, Number(q.get("offset")) || 0);
+    const requestedLimit = Number(q.get("limit"));
+    const limit = requestedLimit > 0 ? Math.min(200, requestedLimit) : 50;
+    return {
+      items: items.slice(offset, offset + limit),
+      total: items.length,
+      message_total: items.filter((message) => message.direction !== "meta").length,
+    };
+  }
   if (path === "/settings" && m === "GET") return D.settings;
   if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
-    return { reply: "(demo) I have injected this suggestion as a high-priority intent; the work agent will execute it as soon as possible.", mode: "hint" };
+    return {
+      reply:
+        "(demo) I have injected this suggestion as a high-priority intent; the work agent will execute it as soon as possible.",
+      mode: "hint",
+    };
   if (path === "/gc") return { removed: 0 };
 
   // ── Tool execution history ──
@@ -2421,7 +2533,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/skills" && m === "POST") return { name: String(b.name ?? "new-skill") };
   if (seg[0] === "skills" && seg[2] === "files" && seg.length === 3) return { files: ["SKILL.md"] };
   if (seg[0] === "skills" && seg[2] === "files" && seg.length >= 4)
-    return { content: "# SKILL.md\n\n(demo) This is a sample description file for this skill.", file: seg.slice(3).join("/") };
+    return {
+      content: "# SKILL.md\n\n(demo) This is a sample description file for this skill.",
+      file: seg.slice(3).join("/"),
+    };
 
   // ── visibility ──
   if (seg[0] === "visibility" && m === "GET") return { agents: [] };
@@ -2458,8 +2573,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/intercept/history" || (seg[0] === "intercept" && seg[1] === "task")) {
     const status = q.get("status") || "";
     const decisionSource = q.get("decision_source") || "";
-    if (status && !["pending", "allowed", "denied", "timeout"].includes(status)) throw new Error("invalid approval status");
-    if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource)) throw new Error("invalid decision source");
+    if (status && !["pending", "allowed", "denied", "timeout"].includes(status))
+      throw new Error("invalid approval status");
+    if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
+      throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
     if (decidedBy && !["human", "rule", "model", "system"].includes(decidedBy)) throw new Error("invalid decided_by");
     const filtered = mockInterceptHistory.filter((row) => {

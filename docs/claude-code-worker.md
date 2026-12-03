@@ -285,7 +285,14 @@ activity carries the token usage from `Result.Usage`.
 ## 6. Rollout
 
 Off by default. Enable per deployment with `ARTEX_WORKER_BACKEND=claude-code`
-and `ARTEX_CC_API_KEY`. Docker images need Node and the pinned CLI (follow-up).
+and `ARTEX_CC_API_KEY`. Docker images need Node and the pinned CLI; the Dockerfile installs it.
+
+The backend runs `claude`, and so its built-in Bash, inside the panel process,
+not in a per-task worker container. With `ARTEX_SANDBOX=required` (the default
+since the sandbox runner landed) the server refuses the backend at startup and
+logs why; workers stay on norma. Using it needs `ARTEX_SANDBOX=off`, which
+gives up the container isolation for every agent, not only Claude Code.
+Running the CLI inside the worker container is a possible follow-up.
 
 ## 7. Risks and open items
 

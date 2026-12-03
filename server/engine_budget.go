@@ -17,14 +17,42 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 	if v, ok := e.budgets.Load(taskID); ok {
 		return v.(*agent.BudgetLedger)
 	}
-	v, _ := e.budgets.LoadOrStore(taskID, agent.NewBudgetLedger(agent.BudgetsFromEnv()))
-	return v.(*agent.BudgetLedger)
+	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
+	e.seedBudget(taskID, created)
+	v, loaded := e.budgets.LoadOrStore(taskID, created)
+	if loaded {
+		return v.(*agent.BudgetLedger)
+	}
+	return created
+}
+
+// seedBudget rebuilds spent tokens and turns from llm_usage for every new
+// ledger. budgetFor calls it on first use, and again after resetSettledRun or
+// StopTask deletes the ledger in this same process. The in-memory sink runs
+// before the row is inserted, so a call that happens after this seed is
+// counted once. A nil ledger means no budget is configured and nothing is read.
+// The restore does not rebuild per-worker averages, so the next worker estimate
+// starts from the defaults until a worker finishes against this ledger.
+func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) {
+	if ledger == nil || e == nil || e.m == nil || e.m.pg == nil || taskID == "" {
+		return
+	}
+	tokens, turns, err := e.m.pg.TaskLLMSpend(taskID)
+	if err != nil {
+		log.Printf("[budget] task %s: cannot restore spend from llm_usage: %v", taskID, err)
+		return
+	}
+	if tokens == 0 && turns == 0 {
+		return
+	}
+	ledger.RestoreSpend(agent.Spend{Tokens: tokens, Turns: turns})
+	log.Printf("[budget] task %s restored %d tokens / %d turns from llm_usage", taskID, tokens, turns)
 }
 
 // budgetStop is the enforcement point of a planner round: it logs the remaining
-// budget and, once no worker can be dispatched any more, starts the forced
-// wrap-up (exactly once: the settle sequence with the budget words) and reports
-// that the normal round must not run. ctx is the planner loop's context.
+// budget and, once no planner+worker cycle can be afforded any more, starts the
+// forced wrap-up (exactly once: the settle sequence with the budget words) and
+// reports that the normal round must not run. ctx is the planner loop's context.
 func (e *Engine) budgetStop(ctx context.Context, t *Task) bool {
 	l := e.budgetFor(t.ID)
 	if l == nil {
@@ -32,26 +60,28 @@ func (e *Engine) budgetStop(ctx context.Context, t *Task) bool {
 	}
 	st := l.State()
 	log.Printf("[budget] task %s planner round: %s", t.ID, st.Line())
-	if st.Dispatch {
+	if st.Plan {
 		return false
 	}
 	if l.BeginWrapup() {
-		log.Printf("[budget] task %s cannot afford another worker (estimate %d tokens / %d turns), forced wrap-up",
-			t.ID, st.Estimate.Tokens, st.Estimate.Turns)
+		log.Printf("[budget] task %s cannot afford another planner+worker cycle (planner estimate %d tokens / %d turns, worker estimate %d tokens / %d turns), forced wrap-up",
+			t.ID, st.PlannerEstimate.Tokens, st.PlannerEstimate.Turns, st.Estimate.Tokens, st.Estimate.Turns)
 		e.settleTask(ctx, t, true)
 	}
 	return true
 }
 
 // budgetRoundCtx attaches a planner round's budget (the one-line remaining
-// budget, the wrap-up flag) and meters the round's own calls into the task.
+// budget, the wrap-up flag, and its per-round meter) and meters the round's
+// own calls into both the round meter and the task ledger.
 func (e *Engine) budgetRoundCtx(ctx context.Context, t *Task, wrapup bool) context.Context {
 	l := e.budgetFor(t.ID)
 	if l == nil {
 		return ctx
 	}
-	ctx = agent.WithBudgetRound(ctx, agent.BudgetRound{Line: l.State().Line(), WrapUp: wrapup})
-	return llmrec.WithUsageSink(ctx, l.Record)
+	m := l.StartPlannerRound(wrapup)
+	ctx = agent.WithBudgetRound(ctx, agent.BudgetRound{Line: l.State().Line(), WrapUp: wrapup, Meter: m})
+	return llmrec.WithUsageSink(ctx, m.Record)
 }
 
 // budgetBlocksClaim reports whether a worker must not claim a new intent: the
@@ -59,6 +89,21 @@ func (e *Engine) budgetRoundCtx(ctx context.Context, t *Task, wrapup bool) conte
 func (e *Engine) budgetBlocksClaim(taskID string) bool {
 	l := e.budgetFor(taskID)
 	return l != nil && !l.State().Dispatch
+}
+
+// budgetBlocksPlan reports whether a normal planner round (or terminal revival)
+// must not start: the remaining task budget cannot cover a planner+worker cycle,
+// or the wrap-up has already started.
+func (e *Engine) budgetBlocksPlan(taskID string) bool {
+	l := e.budgetFor(taskID)
+	return l != nil && !l.State().Plan
+}
+
+// budgetHardExhausted reports whether lifetime task spend has exceeded the
+// configured task budget plus its wrap-up reserve (circuit breaker).
+func (e *Engine) budgetHardExhausted(taskID string) bool {
+	l := e.budgetFor(taskID)
+	return l != nil && l.State().HardExhausted
 }
 
 // budgetIntent opens the meter of one worker run: ctx meters its calls and

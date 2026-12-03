@@ -38,11 +38,11 @@ subagents spawned inside Claude Code.
   norma cannot replay. So for norma agents the advisor is an **ARTEX client-side
   tool** that works with any provider format.
 - Schema changes go in a numbered migration `db/migrations/NNNN_slug.sql`
-  (never edit a published one). The latest is 0004.
+  (never edit a published one). The latest upstream is 0029.
 
 ## 3. Data model
 
-Migration `0005_agent_advisor_profile.sql`:
+Migration `0030_agent_advisor_profile.sql`:
 
 ```sql
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS advisor_llm_profile_id BIGINT

@@ -212,7 +212,7 @@ func (w *Worker) executeClaudeCode(ctx context.Context, r claudeRun) (harness.Te
 		Hooks:     r.hooks,
 		Untrusted: untrustedBoundaryEnabled(),
 		WorkDir:   r.runDir,
-		OutputDir: cmdOutDir(r.runDir),
+		OutputDir: TaskToolOutputDir(w.workDir, r.taskID, r.runDir),
 		Env:       proxyEnv(w.proxyAddr, w.proxyCACert),
 	})
 	defer revoke()

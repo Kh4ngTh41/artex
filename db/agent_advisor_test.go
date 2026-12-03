@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// The advisor binding (migration 0005) round-trips through SetAgentAdvisorProfile,
+// The advisor binding (migration 0030) round-trips through SetAgentAdvisorProfile,
 // stays independent of the main binding, and is nulled when the profile is deleted.
 func TestAgentAdvisorProfileSetUnsetAndDelete(t *testing.T) {
 	d, err := Open(testDSN(t))

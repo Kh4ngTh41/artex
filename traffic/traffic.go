@@ -15,13 +15,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,8 +32,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/lqqyt2423/go-mitmproxy/cert"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	_ "modernc.org/sqlite"
 )
@@ -51,7 +54,9 @@ CREATE TABLE IF NOT EXISTS exchanges (
   resp_len     INTEGER,
   path         TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_ex_host ON exchanges(host);
+-- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
+CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);
+DROP INDEX IF EXISTS idx_ex_host;
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
 CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
 CREATE INDEX IF NOT EXISTS idx_ex_status ON exchanges(status);
@@ -91,6 +96,74 @@ CREATE TABLE IF NOT EXISTS stream_messages (
   PRIMARY KEY (exchange_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_stream_messages_ex ON stream_messages(exchange_id, seq);
+
+-- Rewrite-rule trace of an exchange, in order. The exchange row keeps what the
+-- client sent and what the target answered; these rows say what the rules
+-- changed on the way. An exchange is rewritten when it has an 'applied' row.
+CREATE TABLE IF NOT EXISTS exchange_rewrites (
+  exchange_id   TEXT NOT NULL,
+  seq           INTEGER NOT NULL,
+  phase         TEXT NOT NULL,              -- 'request' | 'response'
+  source_kind   TEXT NOT NULL DEFAULT 'rule', -- 'rule' | 'hook'
+  rule_id       INTEGER,                    -- NULL on a global or hook line
+  hook_id       INTEGER,                    -- NULL on a rule or global line
+  hook_version  INTEGER,                    -- NULL on a rule or global line
+  rule_snapshot TEXT,                       -- JSON, no sensitive action value
+  action        TEXT,
+  field         TEXT,                       -- 'method' | 'url' | 'header:<Name>' | 'body' | 'status'
+  outcome       TEXT NOT NULL,              -- 'applied' | 'skipped' | 'error'
+  reason        TEXT NOT NULL DEFAULT '',
+  before_hash   TEXT,
+  after_hash    TEXT,
+  after_inline  BLOB,
+  after_blob    TEXT,
+  PRIMARY KEY (exchange_id, seq)
+);
+
+-- Raw TCP streams relayed through the opt-in SOCKS5 CONNECT listener (P4.1a).
+-- Stored separately from HTTP exchanges: a raw TCP stream never creates a row
+-- in exchanges. Oversized directional payloads spill to _blobs/sha256 and
+-- register their hashes in blob_refs under the stream's tcp-* id.
+CREATE TABLE IF NOT EXISTS raw_tcp_streams (
+  id          TEXT PRIMARY KEY,
+  protocol    TEXT NOT NULL DEFAULT 'tcp',
+  host        TEXT NOT NULL,
+  port        INTEGER NOT NULL,
+  started_at  INTEGER NOT NULL,             -- unix milliseconds
+  ended_at    INTEGER NOT NULL,             -- unix milliseconds
+  duration_ms INTEGER NOT NULL,
+  c2s_bytes   INTEGER NOT NULL DEFAULT 0,
+  s2c_bytes   INTEGER NOT NULL DEFAULT 0,
+  truncated   INTEGER NOT NULL DEFAULT 0,
+  c2s_preview BLOB,
+  c2s_blob    TEXT,
+  s2c_preview BLOB,
+  s2c_blob    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_raw_tcp_host    ON raw_tcp_streams(host);
+CREATE INDEX IF NOT EXISTS idx_raw_tcp_started ON raw_tcp_streams(started_at DESC, id DESC);
+
+-- Raw UDP datagrams relayed through opt-in SOCKS5 UDP ASSOCIATE (P4.1c).
+-- Stored separately from HTTP exchanges: a UDP datagram never creates a row
+-- in exchanges. No fragmentation reassembly is performed: each forwarded
+-- datagram is recorded individually as it arrives. Oversized payloads spill
+-- atomically to _blobs/sha256 and register their hashes in blob_refs under
+-- the datagram's udp-* id.
+CREATE TABLE IF NOT EXISTS raw_udp_datagrams (
+  id             TEXT PRIMARY KEY,
+  association_id TEXT NOT NULL,
+  protocol       TEXT NOT NULL DEFAULT 'udp',
+  host           TEXT NOT NULL,
+  port           INTEGER NOT NULL,
+  direction      TEXT NOT NULL,              -- 'c2s' | 's2c'
+  ts             INTEGER NOT NULL,           -- unix milliseconds
+  size           INTEGER NOT NULL DEFAULT 0, -- datagram payload bytes
+  preview        BLOB,
+  blob           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_raw_udp_assoc ON raw_udp_datagrams(association_id, ts);
+CREATE INDEX IF NOT EXISTS idx_raw_udp_host  ON raw_udp_datagrams(host);
+CREATE INDEX IF NOT EXISTS idx_raw_udp_ts    ON raw_udp_datagrams(ts DESC, id DESC);
 `
 
 // ftsSchema is applied separately from indexSchema: a driver build without FTS5
@@ -159,6 +232,10 @@ const (
 // and the catalog migration cannot drift apart.
 const TrafficSearchDescription = "Query the target traffic the recording proxy has captured (host is required; accepts a bare host, host:port, or full URL, optionally filtered further by URL substring or body keyword). When a port is specified, only that service's traffic is returned, avoiding cross-talk between different ports on the same IP. body_contains runs a full-text search over the captured request/response headers and bodies, supporting any substring including Chinese (at least 3 characters). Returns only an ultra-light index (id/method/url/status/resp_len) with no response content; once results are non-empty, use traffic_get to verify the request/response of each one, then hand the IDs that actually support the current vulnerability to bind_finding_traffic. Returns 3 by default, at most 10 per page; use page to paginate when there are more results."
 
+// TrafficGetDescription is the traffic_get description, kept here for the same
+// reason as TrafficSearchDescription.
+const TrafficGetDescription = "Fetch the raw request/response of one captured traffic record by id (truncated when too large). Use together with traffic_search to avoid re-curling. A WebSocket (status 101) or SSE (text/event-stream) record shows only its handshake here; read its messages with traffic_messages. When proxy rewrite rules changed the exchange, the result starts with a REWRITTEN line naming the rule ids, and shows the request as the client sent it and the response as the target sent it. traffic_search searches only these original values: it never finds a value a rewrite rule wrote."
+
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
 	dir   string
@@ -171,6 +248,9 @@ type Traffic struct {
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
 	fts bool
+	// ftsq writes the full-text index off the request path (fts_queue.go). Nil
+	// when fts is off, and on a zero value, where recording indexes inline.
+	ftsq *ftsQueue
 	// reaping tracks background reclamation of legacy trees and index space, so
 	// shutdown and tests can wait for it instead of racing it.
 	reaping sync.WaitGroup
@@ -189,22 +269,54 @@ type Traffic struct {
 	closeOnce sync.Once
 	// pass is the set of hosts whose MITM interception failed for a proxy/protocol
 	// reason; connections to them are tunneled transparently (fail-open) so the
-	// request still reaches the target — unrecorded — instead of being killed.
-	pass sync.Map // hostname(string) -> struct{}
+	// request still reaches the target, unrecorded, instead of being killed.
+	// The value is the time the mark expires. After that, interception is tried again.
+	pass sync.Map // hostname(string) -> time.Time
 	// upstream is the global egress proxy every captured request is forwarded
 	// through (nil = dial targets directly). Both the intercepted and the
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
+	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
+	rewriteRules atomic.Pointer[rewrite.Set]
+	// tamperHooks is the compiled snapshot of enabled Go tampering hooks (P4.2),
+	// replaced by SetTamperHooks. Nil when ARTEX_TAMPER_HOOKS_ENABLED is off or
+	// no hooks are enabled.
+	tamperHooks atomic.Pointer[HookSet]
+	// snaps keeps the original of each request a rule rewrote until its
+	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
+	snaps *snapTable
+	// sweeping tracks the snapshot sweeper, which runs until Close. It is kept
+	// apart from reaping, which only ever holds work that finishes on its own.
+	sweeping sync.WaitGroup
+	// socks holds the opt-in SOCKS5 CONNECT listener when started via StartSOCKS5.
+	socksMu sync.Mutex
+	socks   *socks5Server
+	// transparent holds the opt-in Linux transparent TCP listener when started
+	// via StartTransparentTCP (P4.1b).
+	transparentMu sync.Mutex
+	transparent   *transparentServer
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
 func Open(dir, addr string) (*Traffic, error) {
-	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_blobs"), filepath.Join(dir, "_ca")} {
+	// A symlinked dir or _ca, or a symlinked or hard-linked CA file, would lead
+	// the writes below and go-mitmproxy's own out of dir: refuse it before anything
+	// is created (cakey_unix.go).
+	if err := checkCATree(dir); err != nil {
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
+	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
 	}
+	blobsRoot := filepath.Join(dir, "_blobs")
+	if err := os.MkdirAll(blobsRoot, 0o700); err != nil {
+		return nil, err
+	}
+	tightenBlobPerms(blobsRoot)
 	// busy_timeout is a per-connection setting, so it belongs in the DSN rather
 	// than in a one-off Exec: the pool opens connections on demand, and an Exec
 	// only configures whichever one happened to serve it — leaving every other
@@ -221,20 +333,47 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{})}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
 	}
+	if t.fts {
+		t.ftsq = newFTSQueue(t)
+		t.ftsq.resume()
+	}
 
+	// Again just before the CA is loaded or created.
+	if err := checkCATree(dir); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
+	// The CA is created (if missing) and loaded here, under a verified root, never
+	// by go-mitmproxy: it would write the files by path, following a symlink or a
+	// hard link planted while it generates the key (ca.go).
+	ca, err := loadCA(dir)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("load the MITM CA: %w", err)
+	}
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
 		SslInsecure: true,
-		CaRootPath:  filepath.Join(dir, "_ca"),
+		NewCaFunc:   func() (cert.CA, error) { return ca, nil },
 	})
 	if err != nil {
 		db.Close()
 		return nil, err
+	}
+	// Older versions let go-mitmproxy write the CA private key with os.Create
+	// (0666 less the umask), readable by every local user, the agents' executor
+	// included. Only the proxy in this process needs it. The certificate beside it
+	// (CACertPath) stays readable: the agents' tools trust it. The key is checked
+	// through a descriptor under dir and never chmodded by path or in place
+	// (cakey_unix.go).
+	if err := restrictCAKey(dir); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("restrict the MITM CA key: %w", err)
 	}
 	// Upstream selection. By default (no global egress proxy set) targets are
 	// dialed DIRECTLY: go-mitmproxy's own default upstream uses
@@ -249,11 +388,11 @@ func Open(dir, addr string) (*Traffic, error) {
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
-		_, tunnel := t.pass.Load(hostOnly(req.Host))
-		return !tunnel
+		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
+	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
 	return t, nil
 }
 
@@ -304,16 +443,76 @@ func (t *Traffic) initIndex() error {
 	}
 	t.incrementalVacuum = mode == autoVacuumIncremental
 	if !t.incrementalVacuum {
-		log.Printf("[traffic] index database does not have incremental vacuum enabled (auto_vacuum=%d): deleting traffic will not shrink index.sqlite; run one storage compaction to convert it", mode)
+		slog.Warn("[traffic] index database does not have incremental vacuum enabled: deleting traffic will not shrink index.sqlite; run one storage compaction to convert it", "auto_vacuum", mode)
 	}
 	if _, err := conn.ExecContext(ctx, indexSchema); err != nil {
 		return err
 	}
+	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
-		log.Printf("[traffic] full-text index unavailable; body search will be disabled (metadata search is unaffected): %v", err)
+		slog.Warn("[traffic] full-text index unavailable; body search will be disabled", "err", err)
 		return nil
 	}
+	if _, err := conn.ExecContext(ctx, ftsPendingSchema); err != nil {
+		return err
+	}
 	t.fts = true
+	return nil
+}
+
+// SetTamperHooks atomically swaps the compiled tampering-hook snapshot used by
+// the capture proxy. Passing nil disables hook execution (baseline fast path).
+func (t *Traffic) SetTamperHooks(hs *HookSet) {
+	if t == nil {
+		return
+	}
+	t.tamperHooks.Store(hs)
+}
+
+// TamperHooks returns the currently active HookSet, or nil when disabled.
+func (t *Traffic) TamperHooks() *HookSet {
+	if t == nil {
+		return nil
+	}
+	return t.tamperHooks.Load()
+}
+
+func ensureExchangeRewritesHookColumns(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(exchange_rewrites)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"source_kind", `ALTER TABLE exchange_rewrites ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'rule'`},
+		{"hook_id", `ALTER TABLE exchange_rewrites ADD COLUMN hook_id INTEGER`},
+		{"hook_version", `ALTER TABLE exchange_rewrites ADD COLUMN hook_version INTEGER`},
+	} {
+		if existing[col.name] {
+			continue
+		}
+		if _, err := conn.ExecContext(ctx, col.ddl); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -353,6 +552,14 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 	return nil
 }
 
+// SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap
+// is atomic; nil clears the rules. A flow already rewritten keeps the snapshot
+// its request saw for its response as well.
+func (t *Traffic) SetRewriteRules(s *rewrite.Set) { t.rewriteRules.Store(s) }
+
+// RewriteRules returns the snapshot last published, nil when there is none.
+func (t *Traffic) RewriteRules() *rewrite.Set { return t.rewriteRules.Load() }
+
 // ValidateProxyURL parses and checks a proxy URL (http/https/socks5, optional
 // user:pass), returning the parsed URL. Exposed so callers can validate a global
 // proxy before persisting it even when the traffic proxy itself is disabled.
@@ -376,7 +583,7 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 }
 
 // CACertPath returns the PEM CA cert clients must trust to verify HTTPS through
-// the MITM proxy (go-mitmproxy writes it here on first start).
+// the MITM proxy (loadCA writes it here on first start).
 func (t *Traffic) CACertPath() string {
 	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
 }
@@ -393,7 +600,25 @@ func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
+	t.socksMu.Lock()
+	srv := t.socks
+	t.socks = nil
+	t.socksMu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+	t.transparentMu.Lock()
+	tsrv := t.transparent
+	t.transparent = nil
+	t.transparentMu.Unlock()
+	if tsrv != nil {
+		_ = tsrv.Close()
+	}
 	t.reaping.Wait()
+	t.sweeping.Wait()
+	if t.ftsq != nil {
+		t.ftsq.close()
+	}
 	return t.db.Close()
 }
 
@@ -416,20 +641,8 @@ type sink struct {
 	t       *Traffic
 	paced   sync.Map // ClientConn.Id of a marked connection -> struct{}
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
+	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 }
-
-func (s *sink) Response(f *mproxy.Flow) {
-	if f.Request == nil || f.Response == nil {
-		return
-	}
-	s.t.record(f)
-}
-
-// RequestError fires when a request through an established MITM tunnel fails. If
-// the failure looks proxy/protocol-caused (h2 quirks, HEAD-with-body, protocol
-// errors) — not a plain target-unreachable error — we flag the host for
-// transparent passthrough so future requests to it succeed instead of dying.
-func (s *sink) RequestError(f *mproxy.Flow, err error) { s.t.maybePassthrough(f, err) }
 
 // maybePassthrough marks a host to be tunneled transparently on the next
 // connection, but only for errors the proxy itself caused — a target that is
@@ -442,9 +655,34 @@ func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	if host == "" {
 		return
 	}
-	if _, loaded := t.pass.LoadOrStore(host, struct{}{}); !loaded {
-		log.Printf("[traffic] MITM with %s failed, falling back to passthrough (this host now connects straight to the target and is no longer recorded, but requests proceed normally): %v", host, err)
+	if t.tunneling(host) {
+		return
 	}
+	until := time.Now().Add(passthroughTTL)
+	if _, loaded := t.pass.LoadOrStore(host, until); !loaded {
+		slog.Warn("[traffic] MITM failed, falling back to passthrough", "host", host, "ttl", passthroughTTL, "err", err)
+	}
+}
+
+// passthroughTTL is how long a host stays tunneled after a proxy-caused MITM
+// failure. A host whose interception always fails pays one lost request per
+// window: one per host per minute, where a mark that never expired cost one
+// per process. The window is what lets a stale bypass end.
+const passthroughTTL = time.Minute
+
+// tunneling reports whether host is inside an unexpired passthrough mark.
+// An expired mark is removed so the next connection tries interception again.
+func (t *Traffic) tunneling(host string) bool {
+	v, ok := t.pass.Load(host)
+	if !ok {
+		return false
+	}
+	until, ok := v.(time.Time)
+	if !ok || !time.Now().Before(until) {
+		t.pass.CompareAndDelete(host, v)
+		return false
+	}
+	return true
 }
 
 // proxyCausedErr reports whether err indicates the interception layer (not the
@@ -463,53 +701,138 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
+	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil)
+}
+
+// requestView is the request an exchange records: what the client sent, which
+// is not the flow's request once a rule rewrote it.
+type requestView struct {
+	method string
+	url    *url.URL // nil when the original request is unavailable and Raw() is nil
+	proto  string
+	header http.Header
+	// rawHost is the client's Host header (Raw().Host), "" when unknown.
+	rawHost string
+	body    []byte
+	// unavailable marks a request rewritten by a rule whose original was not
+	// kept: only its method, URL and Host are known.
+	unavailable bool
+}
+
+// responseView is the response an exchange records: what the target answered.
+type responseView struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func flowRequestView(r *mproxy.Request) requestView {
+	v := requestView{method: r.Method, url: r.URL, proto: r.Proto, header: r.Header, body: r.Body}
+	if raw := r.Raw(); raw != nil {
+		v.rawHost = raw.Host
+	}
+	return v
+}
+
+func flowResponseView(r *mproxy.Response) responseView {
+	return responseView{status: r.StatusCode, header: r.Header, body: r.Body}
+}
+
+// unavailableMarker stands for the headers and body of a request whose
+// original was not kept (see rewrite_flow.go).
+const unavailableMarker = "[original request unavailable]\n"
+
+// recordViews writes one exchange from explicit views, with its rewrite trace,
+// in one transaction: the exchange row, its bodies, blob references, the trace
+// and the full-text text of the views only, which waits in ex_fts_pending for
+// the background indexer (fts_queue.go). A failure rolls everything back, so
+// there is never a rewritten exchange without its trace.
+func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
+	if job := t.writeViews(rq, rs, lines); job != nil {
+		t.ftsq.add(*job)
+	}
+}
+
+func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine) *ftsJob {
+	// Decoding a compressed body is CPU work on up to maxIndexBody bytes each;
+	// it runs before the write lock so concurrent records do not wait on it.
+	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
+	respIdx, respDecoded := indexBody(rs.header, rs.body)
 	// The write lock covers blob + index writes, so DeleteHost (and its blob GC)
 	// can run under the same lock without racing a concurrent record.
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	host := f.Request.URL.Hostname()
-	method := f.Request.Method
-	tmpl := db.TemplatePath(f.Request.URL.EscapedPath())
+	var host, tmpl, url, uri string
+	if rq.url != nil {
+		host = rq.url.Hostname()
+		tmpl = db.TemplatePath(rq.url.EscapedPath())
+		url = rq.url.String()
+		uri = rq.url.RequestURI()
+	}
+	method := rq.method
 	now := time.Now()
 	id := t.newExchangeID(now)
 
-	ct := f.Response.Header.Get("Content-Type")
-	url := f.Request.URL.String()
-	reqHead := fmt.Sprintf("%s %s %s\n%s", method, f.Request.URL.RequestURI(), f.Request.Proto, requestHeaderLines(f.Request))
-	respHead := fmt.Sprintf("HTTP %d\n%s", f.Response.StatusCode, headerLines(f.Response.Header))
+	ct := rs.header.Get("Content-Type")
+	reqHead := requestHead(rq, uri)
+	respHead := fmt.Sprintf("HTTP %d\n%s", rs.status, headerLines(rs.header))
 	// Bodies are spilled before the transaction opens: blob writes are filesystem
 	// work and must not sit inside the SQLite write lock.
-	reqB := t.spill(f.Request.Body, f.Request.Header.Get("Content-Type"))
-	respB := t.spill(f.Response.Body, ct)
+	reqB := t.spill(rq.body, rq.header.Get("Content-Type"))
+	respB := t.spill(rs.body, ct)
+	if reqDecoded {
+		reqB.index = reqIdx
+	}
+	if respDecoded {
+		respB.index = respIdx
+	}
+	trace := t.spillTrace(lines)
+
+	// A rewritten exchange is logged by host, step and rule ids only: its URL
+	// and the error text may carry a value a rule wrote.
+	rewritten, ruleIDs := appliedRules(lines)
+	fail := func(step string, err error) {
+		if rewritten {
+			slog.Error("[traffic] failed to record rewritten exchange", "host", host, "step", step, "rules", ruleIDs)
+			return
+		}
+		slog.Error("[traffic] failed to record exchange", "url", url, "step", step, "err", err)
+	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
-		log.Printf("[traffic] failed to record %s (beginning transaction): %v", url, err)
-		return
+		fail("beginning transaction", err)
+		return nil
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
+	// An id can repeat (seconds plus a rolling counter); the trace of the
+	// exchange it replaces must not stay attached to this one.
+	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
+		fail("clearing rewrite trace", err)
+		return nil
+	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, now.Unix(), host, method, tmpl, url, f.Response.StatusCode, ct,
-		len(f.Request.Body), len(f.Response.Body))
+		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
+		len(rq.body), len(rs.body))
 	if err != nil {
-		log.Printf("[traffic] failed to record %s (writing index): %v", url, err)
-		return
+		fail("writing index", err)
+		return nil
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
-		log.Printf("[traffic] failed to record %s (fetching rowid): %v", url, err)
-		return
+		fail("fetching rowid", err)
+		return nil
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		log.Printf("[traffic] failed to record %s (writing body): %v", url, err)
-		return
+		fail("writing body", err)
+		return nil
 	}
 
 	for _, h := range []string{reqB.hash, respB.hash} {
@@ -517,24 +840,58 @@ VALUES(?,?,?,?,?,?,?)`,
 			continue
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			log.Printf("[traffic] failed to record %s (registering blob reference): %v", url, err)
-			return
+			fail("registering blob reference", err)
+			return nil
 		}
 	}
 
+	if err := writeTrace(tx, id, lines, trace); err != nil {
+		var re *recordError
+		errors.As(err, &re)
+		fail(re.step, re.err)
+		return nil
+	}
+
+	var job *ftsJob
 	if t.fts {
 		// The index is fed from memory, so a body that spilled to _blobs is still
-		// fully searchable even though only its preview is stored inline.
+		// fully searchable even though only its preview is stored inline. Only the
+		// recorded views are indexed, never a value a rule wrote.
 		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
-		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			log.Printf("[traffic] failed to record %s (writing full-text index): %v", url, err)
-			return
+		if t.ftsq != nil {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
+				fail("queueing full-text index", err)
+				return nil
+			}
+			job = &ftsJob{rowid: rowid, id: id}
+		} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
+			fail("writing full-text index", err)
+			return nil
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		log.Printf("[traffic] failed to record %s (committing): %v", url, err)
+		fail("committing", err)
+		return nil
 	}
+	return job
+}
+
+// appliedRules reports whether a trace rewrote its exchange, with the ids of
+// the rules that did, in order of first appearance.
+func appliedRules(lines []rewrite.TraceLine) (bool, []int64) {
+	rewritten := false
+	var ids []int64
+	for _, l := range lines {
+		if l.Outcome != rewrite.OutcomeApplied {
+			continue
+		}
+		rewritten = true
+		if l.RuleID != 0 && !slices.Contains(ids, l.RuleID) {
+			ids = append(ids, l.RuleID)
+		}
+	}
+	return rewritten, ids
 }
 
 // newExchangeID names a recorded exchange: unix seconds plus a rolling sequence.
@@ -557,6 +914,38 @@ type storedBody struct {
 // reader can identify them without fetching the blob. Either way, text bodies
 // are handed to the full-text index in full (up to maxIndexBody) — indexing is
 // independent of where the bytes end up.
+// tightenBlobPerms restricts existing spilled blob directories to 0700 and
+// regular blob files to 0600 on startup so pre-existing 0755/0644 artifacts
+// from earlier versions do not stay world-readable.
+func tightenBlobPerms(root string) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if info.Mode().Perm() != 0o700 {
+				if err := os.Chmod(path, 0o700); err != nil {
+					slog.Error("[traffic] failed to restrict blob directory", "path", path, "err", err)
+				}
+			}
+			return nil
+		}
+		if info.Mode().IsRegular() && info.Mode().Perm() != 0o600 {
+			if err := os.Chmod(path, 0o600); err != nil {
+				slog.Error("[traffic] failed to restrict blob", "path", path, "err", err)
+			}
+		}
+		return nil
+	})
+}
+
 func (t *Traffic) spill(body []byte, contentType string) storedBody {
 	return t.spillAt(body, contentType, maxInlineBody)
 }
@@ -583,16 +972,21 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 	// One bucket level (256 buckets) is enough to keep any single directory small;
 	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
 	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
-	if err := os.MkdirAll(blobDir, 0o755); err != nil {
-		log.Printf("[traffic] failed to create blob directory: %v", err)
+	if err := os.MkdirAll(blobDir, 0o700); err != nil {
+		slog.Error("[traffic] failed to create blob directory", "err", err)
 		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+	}
+	if err := os.Chmod(blobDir, 0o700); err != nil {
+		slog.Error("[traffic] failed to restrict blob directory", "err", err)
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
 	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-		if err := os.WriteFile(blobPath, body, 0o644); err != nil {
-			log.Printf("[traffic] failed to write blob %s: %v", h, err)
+		if err := os.WriteFile(blobPath, body, 0o600); err != nil {
+			slog.Error("[traffic] failed to write blob", "hash", h, "err", err)
 			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 		}
+	} else if err := os.Chmod(blobPath, 0o600); err != nil {
+		slog.Error("[traffic] failed to restrict blob", "hash", h, "err", err)
 	}
 	sb := storedBody{hash: h, index: indexText()}
 	if text {
@@ -687,15 +1081,35 @@ func headerLines(h map[string][]string) string {
 	return b.String()
 }
 
-// requestHeaderLines restores the HTTP Host header, which net/http stores on
-// Request.Host rather than in Header. Keeping it in request.http makes the raw
-// capture complete and directly replayable.
+// requestHeaderLines is requestHeaderLinesOf for a flow's request.
 func requestHeaderLines(req *mproxy.Request) string {
-	headers := req.Header.Clone()
+	v := flowRequestView(req)
+	return requestHeaderLinesOf(v.header, req.URL.Host, v.rawHost)
+}
+
+// requestHead is the head an exchange records for a request view: request
+// line and headers, or only the Host when the original request is unavailable.
+func requestHead(rq requestView, target string) string {
+	urlHost := ""
+	if rq.url != nil {
+		urlHost = rq.url.Host
+	}
+	if rq.unavailable {
+		return fmt.Sprintf("%s %s %s\n%s%s", rq.method, target, rq.proto, requestHeaderLinesOf(nil, urlHost, rq.rawHost), unavailableMarker)
+	}
+	return fmt.Sprintf("%s %s %s\n%s", rq.method, target, rq.proto, requestHeaderLinesOf(rq.header, urlHost, rq.rawHost))
+}
+
+// requestHeaderLinesOf restores the HTTP Host header, which net/http stores on
+// Request.Host rather than in Header. Keeping it in request.http makes the raw
+// capture complete and directly replayable. rawHost is the client's Host
+// header (Raw().Host); urlHost stands in when it is empty.
+func requestHeaderLinesOf(header http.Header, urlHost, rawHost string) string {
+	headers := header.Clone()
 	headers.Del("Host")
-	host := req.URL.Host
-	if raw := req.Raw(); raw != nil && strings.TrimSpace(raw.Host) != "" {
-		host = raw.Host
+	host := urlHost
+	if strings.TrimSpace(rawHost) != "" {
+		host = rawHost
 	}
 	var b strings.Builder
 	if host = strings.TrimSpace(host); host != "" {
@@ -717,6 +1131,34 @@ func sanitize(s string) string {
 		out = out[:120]
 	}
 	return out
+}
+
+// storeDir reports whether name is one of the traffic store's own directories.
+// Host trees never use these names. DeleteAll skips every underscore-prefixed
+// entry for the same reason.
+func storeDir(name string) bool {
+	switch strings.ToLower(name) {
+	case "_index", "_blobs", "_ca", "_delete_staging":
+		return true
+	default:
+		return false
+	}
+}
+
+// hostDir is the legacy on-disk tree for one recorded host. A sanitized name
+// that is the store itself, one of its own directories, or a path outside the
+// traffic root is not a host tree. Callers still delete the host's index rows.
+func hostDir(root, host string) (string, bool) {
+	name := sanitize(host)
+	if name == "." || name == ".." || storeDir(name) {
+		return "", false
+	}
+	dir := filepath.Join(root, name)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return dir, true
 }
 
 var blobHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -771,14 +1213,9 @@ func (t *Traffic) BlobRange(hash string, offset, length int64) (data []byte, tot
 		return nil, 0, err
 	}
 	defer f.Close()
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= size {
+	offset, length, empty := clampBlobRange(offset, length, size)
+	if empty {
 		return nil, size, nil
-	}
-	if length <= 0 || offset+length > size {
-		length = size - offset
 	}
 	buf := make([]byte, length)
 	n, err := f.ReadAt(buf, offset)
@@ -788,7 +1225,24 @@ func (t *Traffic) BlobRange(hash string, offset, length int64) (data []byte, tot
 	return buf[:n], size, nil
 }
 
-// ExchangeMeta is one row of the index (returned by Search).
+// clampBlobRange returns a safe (offset, length) for a blob of size bytes.
+// length > size-offset is used instead of offset+length > size so a huge
+// length cannot wrap int64 and skip the cap.
+func clampBlobRange(offset, length, size int64) (off, n int64, empty bool) {
+	if offset < 0 {
+		offset = 0
+	}
+	if size <= 0 || offset >= size {
+		return offset, 0, true
+	}
+	remain := size - offset
+	if length <= 0 || length > remain {
+		length = remain
+	}
+	return offset, length, false
+}
+
+// ExchangeMeta is one row of the index (returned by Search and Page).
 type ExchangeMeta struct {
 	ID          string `json:"id"`
 	TS          int64  `json:"ts"`
@@ -800,14 +1254,17 @@ type ExchangeMeta struct {
 	ContentType string `json:"content_type"`
 	RespLen     int    `json:"resp_len"`
 	Path        string `json:"path"`
+	Rewritten   bool   `json:"rewritten"`
 }
+
+const rewrittenExistsSQL = `EXISTS(SELECT 1 FROM exchange_rewrites r WHERE r.exchange_id=exchanges.id AND r.outcome='applied')`
 
 // Search returns paged exchange metadata (never bodies).
 func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	if size <= 0 || size > 500 {
 		size = 100
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges`
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges`
 	args := []any{}
 	if host != "" {
 		q += ` WHERE host=?`
@@ -823,12 +1280,103 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	var out []ExchangeMeta
 	for rows.Next() {
 		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// ResponseContaining reports the newest capture recorded in [fromTS,toTS]
+// (unix seconds) whose response side contains one of lines. Request-side matches
+// are ignored after the index lookup: what classifies a fact is what came back
+// from the target. ok is false when no capture matches, when this build has no
+// full-text index, or when the store is unavailable; callers keep the
+// activity-only classification in that case.
+func (t *Traffic) ResponseContaining(lines []string, fromTS, toTS int64) (id string, ok bool, err error) {
+	if t == nil || len(lines) == 0 {
+		return "", false, nil
+	}
+	for _, line := range lines {
+		cond, arg, hasFTS := t.ftsFilter(line)
+		if !hasFTS {
+			return "", false, nil
+		}
+		rows, qerr := t.db.Query(`SELECT id FROM exchanges
+WHERE ts>=? AND ts<=? AND `+cond+`
+ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
+		if qerr != nil {
+			return "", false, qerr
+		}
+		ids := make([]string, 0, 8)
+		for rows.Next() {
+			var cand string
+			if serr := rows.Scan(&cand); serr != nil {
+				rows.Close()
+				return "", false, serr
+			}
+			ids = append(ids, cand)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return "", false, err
+		}
+		for _, cand := range ids {
+			_, resp, gerr := t.Get(cand)
+			if gerr != nil {
+				continue
+			}
+			if strings.Contains(resp, line) || t.decodedResponseContains(cand, line) {
+				return cand, true, nil
+			}
+		}
+	}
+	return "", false, nil
+}
+
+// decodedResponseContains reports whether the decoded body of a compressed
+// response contains line. Get returns the body as recorded, which for a
+// Content-Encoding response is the compressed bytes.
+func (t *Traffic) decodedResponseContains(id, line string) bool {
+	_, dec, ok := t.decodedResponse(id)
+	return ok && strings.Contains(string(dec), line)
+}
+
+// decodedResponse returns the stored head and the decoded body of a compressed
+// text response. ok is false when the body is not one decodeBody handles or
+// when it is binary, judged as indexBody judges it. The head is checked before
+// the spilled body is read, so an exchange with nothing to decode costs one
+// row lookup.
+func (t *Traffic) decodedResponse(id string) (head string, body []byte, ok bool) {
+	var respHead string
+	var respBody []byte
+	var respBlob sql.NullString
+	if err := t.db.QueryRow(`SELECT resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
+		Scan(&respHead, &respBody, &respBlob); err != nil {
+		return "", nil, false
+	}
+	_, _, headers := parseStoredResponseHead(respHead)
+	h := http.Header{}
+	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
+	ct := findHeaderValue(headers, "Content-Type")
+	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
+		return "", nil, false
+	}
+	if respBlob.Valid && respBlob.String != "" {
+		p, err := t.blobPath(respBlob.String)
+		if err != nil {
+			return "", nil, false
+		}
+		if respBody, err = os.ReadFile(p); err != nil {
+			return "", nil, false
+		}
+	}
+	dec, ok := decodeBody(h, respBody, maxIndexBody)
+	if !ok || isBinaryBody(ct, dec) {
+		return "", nil, false
+	}
+	return respHead, dec, true
 }
 
 // ftsFilter builds the SQL condition restricting rows to those whose indexed
@@ -840,6 +1388,9 @@ func (t *Traffic) ftsFilter(term string) (cond string, arg any, ok bool) {
 	if !t.fts || utf8.RuneCountInString(term) < minTrigram {
 		return "", nil, false
 	}
+	if t.ftsq != nil {
+		t.ftsq.wait()
+	}
 	return `rowid IN (SELECT rowid FROM ex_fts WHERE ex_fts MATCH ?)`, ftsQuote(term), true
 }
 
@@ -850,21 +1401,43 @@ func ftsQuote(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
 
+const (
+	RewriteFilterAll       = "all"
+	RewriteFilterRewritten = "rewritten"
+	RewriteFilterOriginal  = "original"
+)
+
 // PageQuery bundles the optional filters and sort order for Page. Every filter
 // is combined with AND; an empty string skips that filter, and RespMin/RespMax
 // of -1 skip the response-size bounds. An empty Sort/Order defaults to
 // newest-first by timestamp.
 type PageQuery struct {
-	Host    string // host substring
-	Method  string // exact method (case-insensitive)
-	Query   string // broad search box: metadata columns OR captured text
-	Body    string // content box: captured request/response text only (full-text)
-	Path    string // url_template substring — the vulnerability's path
-	Status  string // exact code ("404") or class bucket ("4xx")
-	RespMin int64  // minimum resp_len, or -1 when unset
-	RespMax int64  // maximum resp_len, or -1 when unset
-	Sort    string // ts | status | resp_len (default ts)
-	Order   string // asc | desc (default desc)
+	Host      string   // host substring
+	Hosts     []string // exact host allowlist (company scope); empty = no filter
+	MatchNone bool     // force an empty result (a company that owns no host yet)
+	Method    string   // exact method (case-insensitive)
+	Query     string   // broad search box: metadata columns OR captured text
+	Body      string   // content box: captured request/response text only (full-text)
+	Path      string   // url_template substring — the vulnerability's path
+	Status    string   // exact code ("404") or class bucket ("4xx")
+	Rewritten string   // all (default) | rewritten (or true) | original (or false)
+	RespMin   int64    // minimum resp_len, or -1 when unset
+	RespMax   int64    // maximum resp_len, or -1 when unset
+	Sort      string   // ts | status | resp_len (default ts)
+	Order     string   // asc | desc (default desc)
+}
+
+// rewriteFilterSQL turns a rewritten filter token into a SQL condition over
+// exchange_rewrites. Empty, "all", or unrecognized values default to no filter.
+func rewriteFilterSQL(s string) (cond string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case RewriteFilterRewritten, "true", "1":
+		return rewrittenExistsSQL, true
+	case RewriteFilterOriginal, "false", "0":
+		return "NOT " + rewrittenExistsSQL, true
+	default:
+		return "", false
+	}
 }
 
 // sortColumns whitelists the columns Page may order by, so the caller-supplied
@@ -889,22 +1462,10 @@ func statusFilter(s string) (cond string, args []any, ok bool) {
 	return "", nil, false
 }
 
-// Page returns one page of exchange metadata for the traffic list, filtered by
-// the criteria in f (all optional, combined with AND) and ordered by the
-// requested column. Query is the broad search box (metadata columns OR, when the
-// term is long enough for the trigram index, captured request/response text);
-// Body narrows to exchanges whose captured text matches, via that same index.
-// Also returns the total number of rows matching the filter (for the UI's
-// pagination). Bodies are never included in the rows.
-func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
-	if size <= 0 || size > 500 {
-		size = 100
-	}
-	if page < 0 {
-		page = 0
-	}
-	where := ""
-	var args []any
+// pageWhere builds the SQL WHERE clause and bound arguments for PageQuery.
+// Page and ExportHAR share this so list queries and HAR exports honor the exact
+// same filter semantics.
+func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	add := func(cond string, vs ...any) {
 		if where == "" {
 			where = " WHERE "
@@ -917,6 +1478,18 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if h := strings.TrimSpace(f.Host); h != "" {
 		add("host LIKE ?", "%"+h+"%")
 	}
+	if f.MatchNone {
+		add("1=0")
+	}
+	if len(f.Hosts) > 0 {
+		placeholders := make([]string, len(f.Hosts))
+		args2 := make([]any, len(f.Hosts))
+		for i, h := range f.Hosts {
+			placeholders[i] = "?"
+			args2[i] = h
+		}
+		add("host IN ("+strings.Join(placeholders, ",")+")", args2...)
+	}
 	if m := strings.TrimSpace(f.Method); m != "" {
 		add("method=?", strings.ToUpper(m))
 	}
@@ -925,6 +1498,9 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	if cond, sargs, ok := statusFilter(f.Status); ok {
 		add(cond, sargs...)
+	}
+	if cond, ok := rewriteFilterSQL(f.Rewritten); ok {
+		add(cond)
 	}
 	if f.RespMin >= 0 {
 		add("resp_len>=?", f.RespMin)
@@ -952,6 +1528,24 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 			add(cond, arg)
 		}
 	}
+	return where, args
+}
+
+// Page returns one page of exchange metadata for the traffic list, filtered by
+// the criteria in f (all optional, combined with AND) and ordered by the
+// requested column. Query is the broad search box (metadata columns OR, when the
+// term is long enough for the trigram index, captured request/response text);
+// Body narrows to exchanges whose captured text matches, via that same index.
+// Also returns the total number of rows matching the filter (for the UI's
+// pagination). Bodies are never included in the rows.
+func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
+	if size <= 0 || size > 500 {
+		size = 100
+	}
+	if page < 0 {
+		page = 0
+	}
+	where, args := t.pageWhere(f)
 	if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
@@ -965,7 +1559,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -975,12 +1569,26 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)
 	}
 	return rows, total, rs.Err()
+}
+
+// Meta returns the metadata row of one exchange — its id, capture time, request
+// line, status and sizes — without the bodies. Consumers that receive the body
+// text from Get still need these fields to identify which exchange they got and
+// when it was captured.
+func (t *Traffic) Meta(id string) (ExchangeMeta, error) {
+	var m ExchangeMeta
+	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,`+rewrittenExistsSQL+` FROM exchanges WHERE id=?`, id).
+		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten)
+	if err != nil {
+		return ExchangeMeta{}, err
+	}
+	return m, nil
 }
 
 // Get returns the full request/response text of one exchange. Bodies come from
@@ -1152,7 +1760,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if err := t.compactIndex(); err != nil {
 		// The deletion is already durable; compaction is disk space, not
 		// correctness, so it must not turn a completed purge into a failed one.
-		log.Printf("[traffic] failed to compact index: %v", err)
+		slog.Error("[traffic] failed to compact index", "err", err)
 		return deleted, 0, nil
 	}
 	return deleted, before - t.indexBytes(), nil
@@ -1232,6 +1840,9 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 	if _, err := tx.Exec(`DELETE FROM stream_messages WHERE exchange_id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
 		return 0, fmt.Errorf("delete stream messages: %w", err)
 	}
+	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
+		return 0, fmt.Errorf("delete rewrite trace: %w", err)
+	}
 	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE exchange_id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
 		return 0, fmt.Errorf("delete blob references: %w", err)
 	}
@@ -1261,7 +1872,9 @@ func (t *Traffic) hostTrees(where string, args ...any) ([]string, error) {
 		if err := rows.Scan(&h); err != nil {
 			return nil, err
 		}
-		dirs = append(dirs, filepath.Join(t.dir, sanitize(h)))
+		if dir, ok := hostDir(t.dir, h); ok {
+			dirs = append(dirs, dir)
+		}
 	}
 	return dirs, rows.Err()
 }
@@ -1370,8 +1983,7 @@ func writeHostDeleteStageJournal(path string, journal hostDeleteStageJournal) er
 // first, and drops the staging directory once everything is home.
 func restoreTrees(stageDir string, moves []stagedTrafficPath) error {
 	var errs []error
-	for i := len(moves) - 1; i >= 0; i-- {
-		move := moves[i]
+	for _, move := range slices.Backward(moves) {
 		if _, err := os.Lstat(move.source); err == nil {
 			errs = append(errs, fmt.Errorf("restore destination already exists: %s", move.source))
 			continue
@@ -1403,7 +2015,7 @@ func (t *Traffic) reapStage(stageDir string) {
 	}
 	t.reaping.Go(func() {
 		if err := os.RemoveAll(stageDir); err != nil {
-			log.Printf("[traffic] failed to clean up legacy traffic directory %s: %v", stageDir, err)
+			slog.Error("[traffic] failed to clean up legacy traffic directory", "dir", stageDir, "err", err)
 		}
 	})
 }
@@ -1494,7 +2106,9 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 	// own an orphaned directory that this deletion should take with it.
 	legacy := make([]string, 0, len(unique))
 	for _, h := range unique {
-		legacy = append(legacy, filepath.Join(t.dir, sanitize(h)))
+		if dir, ok := hostDir(t.dir, h); ok {
+			legacy = append(legacy, dir)
+		}
 	}
 
 	tx, err := t.db.Begin()
@@ -1757,7 +2371,7 @@ func (t *Traffic) reclaim() {
 		ctx := context.Background()
 		conn, err := t.db.Conn(ctx)
 		if err != nil {
-			log.Printf("[traffic] failed to reclaim index space (getting a connection): %v", err)
+			slog.Error("[traffic] failed to reclaim index space", "step", "get connection", "err", err)
 			return
 		}
 		defer conn.Close()
@@ -1768,7 +2382,7 @@ func (t *Traffic) reclaim() {
 			progressed, err := t.reclaimChunk(ctx, conn, &merges)
 			t.wmu.Unlock()
 			if err != nil {
-				log.Printf("[traffic] failed to reclaim index space: %v", err)
+				slog.Error("[traffic] failed to reclaim index space", "err", err)
 				return
 			}
 			if !progressed {
@@ -1778,11 +2392,11 @@ func (t *Traffic) reclaim() {
 				return // shutdown must not wait out the remaining budget
 			}
 			if step+1 >= reclaimMaxSteps {
-				log.Printf("[traffic] index space reclamation unfinished (used up the %d-step limit); will continue on the next deletion", reclaimMaxSteps)
+				slog.Info("[traffic] index space reclamation unfinished, will continue on the next deletion", "reason", "step limit", "max_steps", reclaimMaxSteps)
 				return
 			}
 			if time.Now().After(deadline) {
-				log.Printf("[traffic] index space reclamation unfinished (used up the %s budget); will continue on the next deletion", reclaimBudget)
+				slog.Info("[traffic] index space reclamation unfinished, will continue on the next deletion", "reason", "time budget", "budget", reclaimBudget)
 				return
 			}
 		}
@@ -1792,7 +2406,7 @@ func (t *Traffic) reclaim() {
 		t.wmu.Lock()
 		defer t.wmu.Unlock()
 		if _, err := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-			log.Printf("[traffic] failed to truncate WAL: %v", err)
+			slog.Error("[traffic] failed to truncate WAL", "err", err)
 		}
 	})
 }
@@ -1954,19 +2568,36 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		if err != nil {
 			return nil, err
 		}
-		q += ` AND host=?`
+		// Recorded hosts keep the client's case; hostName is already lowercase.
+		q += ` AND lower(host)=?`
 		args = append(args, hostName)
 		if port != "" {
 			// Recorded rows historically store URL.Hostname() (without the port),
 			// so constrain the original URL authority as a compatibility fallback.
 			// New and old captures therefore share the same search contract.
 			authority := net.JoinHostPort(hostName, port)
-			q += ` AND (url LIKE ? OR url LIKE ? OR url LIKE ?)`
-			args = append(args,
-				"%://"+authority+"/%",
-				"%://"+authority+"?%",
-				"%://"+authority,
-			)
+			var prefixes []string
+			// Anchored per scheme, so a URL quoted in the query string (an
+			// open-redirect or SSRF probe) can't match.
+			for _, scheme := range []string{"http", "https", "ws", "wss"} {
+				prefixes = append(prefixes, scheme+"://"+authority)
+			}
+			// Clients leave a default port out of the Host header, so a capture
+			// of https://host:443 is recorded as https://host, and a WebSocket
+			// over it as wss://host.
+			bare := strings.TrimSuffix(authority, ":"+port)
+			switch port {
+			case "80":
+				prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
+			case "443":
+				prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
+			}
+			var conds []string
+			for _, p := range prefixes {
+				conds = append(conds, `url LIKE ? OR url LIKE ? OR url LIKE ?`)
+				args = append(args, p+"/%", p+"?%", p)
+			}
+			q += ` AND (` + strings.Join(conds, ` OR `) + `)`
 		}
 	}
 	if contains != "" {
@@ -2052,7 +2683,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"host":          map[string]any{"type": "string", "description": "Filter by host (required; e.g. '107.172.96.177', '107.172.96.177:8082', or 'http://107.172.96.177:8082/path')"},
+				"host":          map[string]any{"type": "string", "description": "Filter by host (required; e.g. '192.0.2.10', '192.0.2.10:8082', or 'http://192.0.2.10:8082/path')"},
 				"contains":      map[string]any{"type": "string", "description": "URL substring filter (optional, e.g. 'api' / 'login')"},
 				"body_contains": map[string]any{"type": "string", "description": "Full-text body search (optional, at least 3 characters); matches request/response headers and bodies, e.g. 'password' / 'root:x:0' / 'internal test'"},
 				"limit":         map[string]any{"type": "integer", "description": "Page size, default 3, max 10"},
@@ -2099,7 +2730,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 
 	get := actool.Build(actool.Spec{
 		Name:        "traffic_get",
-		Description: "Fetch the raw request/response of one captured traffic record by id (truncated when too large). Use together with traffic_search to avoid re-curling. A WebSocket (status 101) or SSE (text/event-stream) record shows only its handshake here; read its messages with traffic_messages.",
+		Description: TrafficGetDescription,
 		Schema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{"id": map[string]any{"type": "string", "description": "the id returned by traffic_search"}},
@@ -2114,7 +2745,22 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return actool.Text("=== REQUEST ===\n" + clip(req, 2500) + "\n\n=== RESPONSE ===\n" + clip(resp, 4000)), nil
+			rewritten, ruleIDs, err := t.RewriteInfo(a.ID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			head := ""
+			if rewritten {
+				head = fmt.Sprintf("=== REWRITTEN === rewrite rules %v changed this exchange in the proxy. Shown below: the request as the client sent it and the response as the target sent it, not the rewritten values.\n\n", ruleIDs)
+			}
+			respTitle := "=== RESPONSE ==="
+			if respHead, dec, ok := t.decodedResponse(a.ID); ok {
+				// Body search matches the decoded text, so show that text rather
+				// than the compressed bytes.
+				respTitle = "=== RESPONSE (body decoded from its Content-Encoding) ==="
+				resp = respHead + "\n" + string(dec)
+			}
+			return actool.Text(head + "=== REQUEST ===\n" + clip(req, 2500) + "\n\n" + respTitle + "\n" + clip(resp, 4000)), nil
 		},
 	})
 
@@ -2159,13 +2805,14 @@ func (t *Traffic) Tools() []actool.CoreTool {
 
 	messages := actool.Build(actool.Spec{
 		Name:        "traffic_messages",
-		Description: "List the messages of one captured WebSocket or SSE (Server-Sent Events) record in order: direction (c2s client→server, s2c server→client), type (text/binary/event, or meta when the recorder dropped messages past its limits), size and a preview of at most 1KB (binary as hex). A payload stored as a blob carries its hash; read the rest with traffic_blob. Returns 20 messages by default, at most 50; use offset to page.",
+		Description: "List the messages of one captured WebSocket or SSE (Server-Sent Events) record in order: direction (c2s client→server, s2c server→client), type (text/binary/event, or meta when the recorder dropped messages past its limits), size and a preview of at most 1KB (binary as hex). A payload stored as a blob carries its hash; read the rest with traffic_blob. Set direction to c2s or s2c to list only one side of the conversation (the meta row is kept). Returns 20 messages by default, at most 50; use offset to page.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"id":     map[string]any{"type": "string", "description": "the record id from traffic_search (a WebSocket status-101 or SSE record)"},
-				"offset": map[string]any{"type": "integer", "description": "number of messages to skip, default 0"},
-				"limit":  map[string]any{"type": "integer", "description": "messages to return, default 20, max 50"},
+				"id":        map[string]any{"type": "string", "description": "the record id from traffic_search (a WebSocket status-101 or SSE record)"},
+				"direction": map[string]any{"type": "string", "enum": []any{"c2s", "s2c"}, "description": "only messages in this direction: c2s (client→server) or s2c (server→client); omit for both"},
+				"offset":    map[string]any{"type": "integer", "description": "number of messages to skip within the (filtered) list, default 0"},
+				"limit":     map[string]any{"type": "integer", "description": "messages to return, default 20, max 50"},
 			},
 			"required": []any{"id"},
 		},
@@ -2173,9 +2820,10 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		Permissions: allow,
 		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
-				ID     string
-				Offset int
-				Limit  int
+				ID        string
+				Direction string
+				Offset    int
+				Limit     int
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.ID) == "" {
@@ -2190,11 +2838,15 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if a.Offset < 0 {
 				a.Offset = 0
 			}
-			msgs, total, err := t.StreamMessages(a.ID, a.Offset, a.Limit)
+			a.Direction = strings.ToLower(strings.TrimSpace(a.Direction))
+			msgs, total, err := t.StreamMessagesByDirection(a.ID, a.Direction, a.Offset, a.Limit)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			if total == 0 {
+				if a.Direction != "" {
+					return actool.Text(fmt.Sprintf("No %s stream messages recorded for this id (not a WebSocket/SSE record, or no message was sent in that direction).", a.Direction)), nil
+				}
 				return actool.Text("No stream messages recorded for this id (not a WebSocket/SSE record, or no message was exchanged)."), nil
 			}
 			type liteMsg struct {

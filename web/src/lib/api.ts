@@ -1310,6 +1310,7 @@ export const api = {
     key: string,
     patch: {
       llm_profile_id?: number | null; // number = bound; null = unbound (follow task/global); omitted = untouched
+      advisor_llm_profile_id?: number | null; // number = bound advisor; null = no advisor; omitted = untouched
       max_turns?: number;
       run_seconds?: number;
       web_search?: boolean;

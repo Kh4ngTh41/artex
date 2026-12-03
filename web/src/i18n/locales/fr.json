@@ -2810,5 +2810,9 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Les règles d'autorisation ne s'appliquent pas à ce contrôle : elles définissent le scope des actifs et la liste de sortie de la sandbox. Le contrôle demande chaque cible jusqu'à ce qu'une approbation l'épingle.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Le contrôle est désactivé et cette tâche a des règles de blocage : elles seront stockées mais jamais évaluées pour les cibles réseau.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Les approbations de cibles sont désactivées pour {count} tâches inachevées ({optOut} désactivations explicites). Les autres contrôles réseau s’appliquent séparément.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "L’état de l’approbation des cibles est indisponible. Vérifiez les paramètres des tâches avant de continuer."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "L’état de l’approbation des cibles est indisponible. Vérifiez les paramètres des tâches avant de continuer.",
+  "Advisor model": "Modèle conseiller",
+  "None (no advisor)": "Aucun (pas de conseiller)",
+  "advisor: {name}": "conseiller : {name}",
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Un modèle plus puissant que l'agent consulte avant les grandes étapes, lorsqu'il est bloqué et avant de terminer. Chaque consultation coûte des jetons supplémentaires. Pour le worker Claude Code, le conseiller doit être un profil Anthropic au moins aussi capable que le modèle principal."
 }

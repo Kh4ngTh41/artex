@@ -72,6 +72,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // "" = follow (unbound); otherwise a profile id string
   const [llmProfileId, setLlmProfileId] = React.useState("");
   const [llmProfiles, setLlmProfiles] = React.useState<NonNullable<AgentDetail["llm_profiles"]>>([]);
+  // "" = no advisor; otherwise a profile id string
+  const [advisorProfileId, setAdvisorProfileId] = React.useState("");
   const [webSearch, setWebSearch] = React.useState(false);
   const [interactiveShell, setInteractiveShell] = React.useState(false);
   const [wrapup, setWrapup] = React.useState("");
@@ -121,6 +123,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setMaxTurns(String(d.agent?.max_turns ?? 0));
         setRunSecs(String(d.agent?.run_seconds ?? 600));
         setLlmProfileId(d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "");
+        setAdvisorProfileId(d.agent?.advisor_llm_profile_id != null ? String(d.agent.advisor_llm_profile_id) : "");
         setLlmProfiles(d.llm_profiles ?? []);
         setWebSearch(!!d.agent?.web_search);
         setInteractiveShell(!!d.agent?.interactive_shell);
@@ -215,6 +218,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
         llm_profile_id: llmProfileId === "" ? null : Number(llmProfileId),
+        advisor_llm_profile_id: advisorProfileId === "" ? null : Number(advisorProfileId),
       };
       if (showConfig) {
         patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
@@ -350,6 +354,38 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     <span className="text-muted-foreground max-w-md text-xs">
                       {t(
                         'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {showLLM && (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="advisor-llm-profile" className="text-xs">
+                    {t("Advisor model")}
+                  </Label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Select
+                      value={advisorProfileId || "__none__"}
+                      onValueChange={(v) => setAdvisorProfileId(v === "__none__" ? "" : v)}
+                    >
+                      <SelectTrigger id="advisor-llm-profile" className="h-8 w-72">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">{t("None (no advisor)")}</SelectItem>
+                        {llmProfiles.map((p) => (
+                          <SelectItem key={p.id} value={String(p.id)}>
+                            {p.is_default
+                              ? t("{name} ({model}) · default", { name: p.name, model: p.model })
+                              : `${p.name} (${p.model})`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <span className="max-w-md text-muted-foreground text-xs">
+                      {t(
+                        "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.",
                       )}
                     </span>
                   </div>

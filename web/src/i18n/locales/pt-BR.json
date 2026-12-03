@@ -2810,5 +2810,9 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "Regras de permissão não se aplicam a este portão: elas definem o escopo de ativos e a lista de saída do sandbox. O portão pede cada destino até que uma aprovação o fixe.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "O portão está desligado e esta tarefa tem regras de bloqueio: elas serão armazenadas mas nunca avaliadas para destinos de rede.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "A aprovação de alvos está desativada em {count} tarefas não concluídas ({optOut} desativações explícitas). Outros controles de rede se aplicam separadamente.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "O status da aprovação de alvos está indisponível. Verifique as configurações das tarefas antes de continuar.",
+  "Advisor model": "Modelo conselheiro",
+  "None (no advisor)": "Nenhum (sem conselheiro)",
+  "advisor: {name}": "conselheiro: {name}",
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Um modelo mais forte que o agente consulta antes de passos grandes, quando trava e antes de concluir. Cada consulta custa tokens extras. Para o worker Claude Code, o conselheiro precisa ser um perfil Anthropic pelo menos tão capaz quanto o modelo principal."
 }

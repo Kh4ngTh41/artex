@@ -85,6 +85,11 @@ function resolutionLabel(r: TaskLLMResolution): string {
   return r.name || r.model || t("Unnamed config");
 }
 
+// advisorLabel names the advisor model bound to a role ("advisor: name · model").
+function advisorLabel(a: NonNullable<TaskLLMResolution["advisor"]>): string {
+  return t("advisor: {name}", { name: [a.name, a.model].filter(Boolean).join(" · ") });
+}
+
 // ── Reliability model (see docs/task-session-history-sse-remediation.md) ──────────
 // The task's activity is NO LONGER one unbounded `allActivity` array replayed from
 // SSE since=0. Instead:
@@ -1608,8 +1613,17 @@ export function SessionsTab({
                     {activeResolution.available
                       ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
                       : activeResolution.reason || t("No available LLM config")}
+                    {activeResolution.advisor && <div>{advisorLabel(activeResolution.advisor)}</div>}
                   </TooltipContent>
                 </Tooltip>
+              )}
+              {activeResolution?.advisor && (
+                <span
+                  className="max-w-48 shrink truncate text-[10px] text-muted-foreground"
+                  title={advisorLabel(activeResolution.advisor)}
+                >
+                  {advisorLabel(activeResolution.advisor)}
+                </span>
               )}
               {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
               {active.inherited && active.source_task_id && (

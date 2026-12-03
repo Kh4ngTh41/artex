@@ -102,6 +102,12 @@ type Worker struct {
 	// it with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
+	// cc, when set, runs intents on a headless Claude Code session instead of a
+	// norma session (docs/claude-code-worker.md). nil = norma (default).
+	cc *ClaudeCodeBackend
+	// advisorFn resolves the advisor model per run (docs/advisor-model.md); nil
+	// or ok=false = no advisor tool.
+	advisorFn AdvisorResolver
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -132,6 +138,10 @@ func hasWorkerChatMessage(messages []llm.Message, requestID string) bool {
 // model path (true = non-streaming). nil/unset = streaming (default). Read per
 // run so a profile or task-chain toggle takes effect without rebuilding.
 func (w *Worker) SetNonStreaming(fn func() bool) { w.nonStreamingFn = fn }
+
+// SetAdvisor wires the advisor resolver; read per run. The Claude Code backend
+// uses its native advisor instead (ClaudeCodeBackend.Resolve).
+func (w *Worker) SetAdvisor(fn AdvisorResolver) { w.advisorFn = fn }
 
 func (w *Worker) nonStreaming() bool { return w.nonStreamingFn != nil && w.nonStreamingFn() }
 
@@ -589,6 +599,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
 	// are kept as usual.
 	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
+	// Advisor (norma path only: Claude Code gets its native advisor, and the tool
+	// would otherwise be exported over MCP next to it).
+	var advisor *AdvisorTool
+	if w.cc == nil {
+		if advisor = advisorToolFor(w.advisorFn, w.tx); advisor != nil {
+			base = append(base, advisor)
+		}
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	gateTraffic := w.gateTraffic
 	ctx = WithGateConstantHooks(ctx, GateConstantHooks{
@@ -663,6 +681,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	dynamicTail += "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
 	system, boundary := assembleWorkerSystem(staticPart, dynamicTail, def, cachePrefixEnabled())
+	// sysBody is the whole system text: the Claude Code backend and the advisor
+	// brief take it as one string.
+	sysBody := staticPart + dynamicTail
+	if advisor != nil {
+		advisor.SetBrief(sysBody)
+	}
 	// The task-level deadline (injected via ctx) clamps this run's wall-clock budget +
 	// decides the wrap-up prompt (see taskclock.go).
 	tc := taskClockFrom(ctx)
@@ -674,6 +698,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
+	}
+	if w.cc != nil {
+		// Claude Code backend: same intent, assets, constraints, lessons and tool
+		// set; Claude's harness runs the loop. Deferred tools are all exposed over
+		// MCP (Claude Code has its own tool search), so sysBody is used as is.
+		return w.executeClaudeCode(ctx, claudeRun{
+			name: name, tsx: tsx, tools: tools, sysBody: sysBody,
+			overview: overview, runDir: runDir, maxDur: maxDur, intent: intent,
+			sessKey: WorkerSessionID(ts.ID(), intent.ID), hooks: hooks, emit: emit,
+			requestID: requestID, message: message, taskID: taskID,
+		})
 	}
 	opts := agentcore.Options{
 		Provider:        w.prov,

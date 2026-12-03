@@ -9,6 +9,7 @@ import (
 	"errors"
 	"iter"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -118,6 +119,55 @@ func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasonin
 	return &Recorder{
 		inner: inner, pg: pg, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
+	}
+}
+
+// RecordExternal meters usage spent outside a wrapped Provider, such as a
+// Claude Code worker session: one llm_usage row for the whole run, and the ctx
+// usage sink (run budgets) sees the tokens once plus one call per extra turn,
+// so turn budgets count the run's API calls as they would for a norma worker.
+// pg may be nil (budget metering only).
+func RecordExternal(ctx context.Context, pg *db.DB, model, profile string, usage llm.Usage, turns, latencyMs int, status string) {
+	RecordExternalModels(ctx, pg, profile, map[string]llm.Usage{model: usage}, model, turns, latencyMs, status)
+}
+
+// RecordExternalModels is RecordExternal for a run that spent tokens on several
+// models, such as a Claude Code run with an advisor: one llm_usage row per
+// model, primary first and the rest in name order. The usage sink sees every
+// model's tokens once, and the run's turns are counted once in total (one sink
+// call per row, plus empty calls up to turns). The latency goes on the primary
+// row (or the first row when primary is not among the models).
+func RecordExternalModels(ctx context.Context, pg *db.DB, profile string, usage map[string]llm.Usage, primary string, turns, latencyMs int, status string) {
+	parsedID, worker := parseSession(transcript.SessionIDFrom(ctx))
+	if ov := workerFrom(ctx); ov != "" {
+		worker = ov
+	}
+	taskID := TaskIDFrom(ctx)
+	if taskID == "" {
+		taskID = parsedID
+	}
+	models := make([]string, 0, len(usage))
+	for m := range usage {
+		if m != primary {
+			models = append(models, m)
+		}
+	}
+	sort.Strings(models)
+	if _, ok := usage[primary]; ok {
+		models = append([]string{primary}, models...)
+	}
+	for i, model := range models {
+		lat := 0
+		if i == 0 {
+			lat = latencyMs
+		}
+		r := &Recorder{pg: pg, model: model, prof: profile}
+		r.recordUsage(ctx, taskID, db.ParseExpID(parsedID), worker, usage[model], lat, status)
+	}
+	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
+		for i := len(models); i < turns; i++ {
+			sink(llm.Usage{})
+		}
 	}
 }
 

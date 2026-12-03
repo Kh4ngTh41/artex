@@ -288,6 +288,14 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+
+# Claude Code CLI for the opt-in worker backend (ARTEX_WORKER_BACKEND=claude-code,
+# docs/claude-code-worker.md). Pinned to the version the backend's flags and hook
+# protocol were verified against; upgrade deliberately. Unused unless the backend
+# is selected.
+ARG CLAUDE_CODE_VERSION=2.1.334
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && claude --version
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and

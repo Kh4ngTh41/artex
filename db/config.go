@@ -314,7 +314,7 @@ FOR UPDATE OF t`, id)
 		return false, err
 	}
 	lockedAgents, err := lockProfileReferenceRows(ctx, tx, `SELECT id FROM agents
-WHERE llm_profile_id=$1
+WHERE llm_profile_id=$1 OR advisor_llm_profile_id=$1
 ORDER BY id
 FOR UPDATE`, id)
 	if err != nil {
@@ -359,7 +359,7 @@ WHERE t.llm_profile_id=$1
        WHERE x.task_id=t.id AND x.profile_id=$1
    )
 	UNION ALL
-	SELECT 'agent', a.id FROM agents a WHERE a.llm_profile_id=$1
+	SELECT 'agent', a.id FROM agents a WHERE a.llm_profile_id=$1 OR a.advisor_llm_profile_id=$1
 	UNION ALL
 	SELECT 'conversation', c.id FROM conversations c WHERE c.llm_profile_id=$1
 ) refs
@@ -534,17 +534,23 @@ type Agent struct {
 	TriggerRunMode     string `json:"trigger_run_mode"`
 	TriggerMergeMode   string `json:"trigger_merge_mode"`
 	TriggerMaxParallel int    `json:"trigger_max_parallel"`
+	// AdvisorLLMProfileID is the advisor model (docs/advisor-model.md); nil = no advisor.
+	AdvisorLLMProfileID *int64 `json:"advisor_llm_profile_id"`
 }
 
-const agentCols = `id,key,name,COALESCE(description,''),role,builtin,enabled,COALESCE(max_turns,0),COALESCE(run_seconds,600),COALESCE(web_search,false),COALESCE(interactive_shell,false),COALESCE(wrapup_prompt,''),COALESCE(wrapup_max_turns,0),COALESCE(task_timeout_wrapup_prompt,''),COALESCE(task_timeout_wrapup_max_turns,0),COALESCE(trigger_run_mode,'serial'),COALESCE(trigger_merge_mode,'all'),COALESCE(trigger_max_parallel,5),llm_profile_id`
+const agentCols = `id,key,name,COALESCE(description,''),role,builtin,enabled,COALESCE(max_turns,0),COALESCE(run_seconds,600),COALESCE(web_search,false),COALESCE(interactive_shell,false),COALESCE(wrapup_prompt,''),COALESCE(wrapup_max_turns,0),COALESCE(task_timeout_wrapup_prompt,''),COALESCE(task_timeout_wrapup_max_turns,0),COALESCE(trigger_run_mode,'serial'),COALESCE(trigger_merge_mode,'all'),COALESCE(trigger_max_parallel,5),llm_profile_id,advisor_llm_profile_id`
 
 func scanAgent(sc interface{ Scan(...any) error }) (*Agent, error) {
 	var a Agent
-	var prof sql.NullInt64 // llm_profile_id is nullable: NULL when unbound
-	err := sc.Scan(&a.ID, &a.Key, &a.Name, &a.Description, &a.Role, &a.Builtin, &a.Enabled, &a.MaxTurns, &a.RunSecs, &a.WebSearch, &a.InteractiveShell, &a.WrapupPrompt, &a.WrapupMaxTurns, &a.TaskTimeoutWrapupPrompt, &a.TaskTimeoutWrapupMaxTurns, &a.TriggerRunMode, &a.TriggerMergeMode, &a.TriggerMaxParallel, &prof)
+	var prof, advisor sql.NullInt64 // llm_profile_id / advisor_llm_profile_id are nullable: NULL when unbound
+	err := sc.Scan(&a.ID, &a.Key, &a.Name, &a.Description, &a.Role, &a.Builtin, &a.Enabled, &a.MaxTurns, &a.RunSecs, &a.WebSearch, &a.InteractiveShell, &a.WrapupPrompt, &a.WrapupMaxTurns, &a.TaskTimeoutWrapupPrompt, &a.TaskTimeoutWrapupMaxTurns, &a.TriggerRunMode, &a.TriggerMergeMode, &a.TriggerMaxParallel, &prof, &advisor)
 	if err == nil && prof.Valid {
 		v := prof.Int64
 		a.LLMProfileID = &v
+	}
+	if err == nil && advisor.Valid {
+		v := advisor.Int64
+		a.AdvisorLLMProfileID = &v
 	}
 	return &a, err
 }
@@ -666,6 +672,18 @@ func (d *DB) SetAgentMaxTurns(key string, maxTurns int) error {
 // the binding (id == nil) so the agent follows the task/conversation pin, else the
 // global active profile. Precedence at runtime: agent binding → task/conv pin → active.
 func (d *DB) SetAgentLLMProfile(key string, id *int64) error {
+	return d.setAgentProfileColumn(key, "llm_profile_id", id)
+}
+
+// SetAgentAdvisorProfile binds an agent's advisor model (id != nil) or removes it
+// (id == nil). Same locking as SetAgentLLMProfile.
+func (d *DB) SetAgentAdvisorProfile(key string, id *int64) error {
+	return d.setAgentProfileColumn(key, "advisor_llm_profile_id", id)
+}
+
+// setAgentProfileColumn writes one of the agent's profile reference columns
+// (col is a fixed identifier from the callers above, never user input).
+func (d *DB) setAgentProfileColumn(key, col string, id *int64) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -685,7 +703,7 @@ func (d *DB) SetAgentLLMProfile(key string, id *int64) error {
 	if err := lockLLMProfileForReference(tx, id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE agents SET llm_profile_id=$1 WHERE id=$2`, id, agentID); err != nil {
+	if _, err := tx.Exec(`UPDATE agents SET `+col+`=$1 WHERE id=$2`, id, agentID); err != nil {
 		return err
 	}
 	return tx.Commit()

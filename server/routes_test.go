@@ -128,7 +128,10 @@ func rootRouteAllowed(method string, call *ast.CallExpr) bool {
 	if err != nil {
 		return false
 	}
-	return (method == "Handle" && pattern == "/api/") || (method == "HandleFunc" && pattern == "/")
+	// /api/cc-bridge/ is the Claude Code bridge: it authenticates each request
+	// with its own per-run bearer token and loopback check (mcpbridge), not the
+	// session, so it sits beside /api/ rather than inside it.
+	return (method == "Handle" && (pattern == "/api/" || pattern == "/api/cc-bridge/")) || (method == "HandleFunc" && pattern == "/")
 }
 
 // The real handler answers 401 without a session for every authenticated

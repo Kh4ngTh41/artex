@@ -2810,5 +2810,9 @@
   "Allow rules do not apply to this gate: they set asset scope and the sandbox egress list. The gate asks for every target until an approval pins it.": "İzin kuralları bu kapıya uygulanmaz: varlık kapsamını ve sandbox giden trafik listesini belirler. Bir onay sabitleyene kadar kapı her hedef için izin ister.",
   "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.": "Kapı kapalı ve bu görevde engelleme kuralları var: saklanırlar ama ağ hedefleri için hiç değerlendirilmezler.",
   "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.": "Hedef onayları {count} tamamlanmamış görev için kapalı ({optOut} açıkça devre dışı bırakılmış). Diğer ağ denetimleri ayrıca uygulanır.",
-  "Target-gate status is unavailable. Check task settings before proceeding.": "Hedef onayı durumu kullanılamıyor. Devam etmeden önce görev ayarlarını kontrol edin."
+  "Target-gate status is unavailable. Check task settings before proceeding.": "Hedef onayı durumu kullanılamıyor. Devam etmeden önce görev ayarlarını kontrol edin.",
+  "Advisor model": "Danışman model",
+  "None (no advisor)": "Yok (danışman yok)",
+  "advisor: {name}": "danışman: {name}",
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Ajanın büyük adımlardan önce, takıldığında ve bitirmeden önce danıştığı daha güçlü bir model. Her danışma ek token harcar. Claude Code worker için danışman, en az ana model kadar yetenekli bir Anthropic profili olmalıdır."
 }

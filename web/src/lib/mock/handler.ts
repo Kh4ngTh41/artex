@@ -848,7 +848,20 @@ function mockProfileResolution(profileID: number | undefined, source: TaskLLMRes
 
 // Mirrors the backend precedence in server/task_resolution.go:
 // Agent binding → task LLM configuration chain → global configuration → environment configuration.
+// The advisor is reported alongside the main model (docs/advisor-model.md §4).
 function mockRoleResolution(task: Task, agentKey: "mainagent" | "planner" | "worker"): TaskLLMResolution {
+  return { ...mockMainResolution(task, agentKey), advisor: mockAdvisorResolution(agentKey) };
+}
+
+function mockAdvisorResolution(agentKey: string): TaskLLMResolution["advisor"] {
+  const id = D.agents.find((item) => item.key === agentKey)?.advisor_llm_profile_id;
+  if (id == null) return null;
+  const profile = D.llmProfiles.find((item) => Number(item.id) === id);
+  if (!profile) return null;
+  return { profile_id: Number(profile.id), name: profile.name, model: profile.model };
+}
+
+function mockMainResolution(task: Task, agentKey: "mainagent" | "planner" | "worker"): TaskLLMResolution {
   const agent = D.agents.find((item) => item.key === agentKey);
   if (agent?.llm_profile_id) {
     const bound = mockProfileResolution(agent.llm_profile_id, "agent_binding");
@@ -2396,6 +2409,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "agents" && seg[2] === "prompt" && seg[3] === "preview")
     return { rendered: String(b.template ?? "").replace(/\{\{\.(\w+)\}\}/g, "«$1»") };
   if (seg[0] === "agents" && seg[2] === "visibility" && m === "GET") return D.agentDetail(seg[1]).visibility;
+  if (seg[0] === "agents" && seg.length === 3 && seg[2] === "config" && m === "PUT") {
+    const target = D.agents.find((item) => item.key === seg[1]);
+    if (target) {
+      // Tri-state like the backend: omitted = unchanged, null = unbind, number = bind.
+      for (const field of ["llm_profile_id", "advisor_llm_profile_id"] as const) {
+        if (!(field in b)) continue;
+        const v = b[field];
+        target[field] = typeof v === "number" ? v : null;
+      }
+      if (typeof b.max_turns === "number") target.max_turns = b.max_turns;
+      if (typeof b.run_seconds === "number") target.run_seconds = b.run_seconds;
+      if (typeof b.web_search === "boolean") target.web_search = b.web_search;
+      if (typeof b.interactive_shell === "boolean") target.interactive_shell = b.interactive_shell;
+    }
+    return { ok: true };
+  }
 
   // ── conversations ──
   if (path === "/conversations" && m === "GET") {

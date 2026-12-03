@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/mcpbridge"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
 )
@@ -88,6 +89,15 @@ func printBanner(addr string) {
 // main maps run's result onto the process exit code. The body lives in a
 // function that can *return* rather than os.Exit, so its own defers still run.
 func main() {
+	// `artex cc-hook <url> <token>` is the Claude Code hook relay. It runs before
+	// any flag parsing or startup output: stdout carries only the hook decision.
+	if len(os.Args) > 1 && os.Args[1] == "cc-hook" {
+		var url, token string
+		if len(os.Args) == 4 {
+			url, token = os.Args[2], os.Args[3]
+		}
+		os.Exit(mcpbridge.RunHookRelay(os.Stdin, os.Stdout, url, token))
+	}
 	// Started as the Bash shim or as an MCP drop command: drop the identity and exec
 	// the real program. It returns only for an ordinary start.
 	server.RunExecShimIfRequested(os.Args)

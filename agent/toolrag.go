@@ -153,10 +153,10 @@ func tokenize(s string) []string {
 
 // toolRAGKeep: names never hidden by the projection — the core set, the harness
 // tools every agent relies on (file/shell tools, interactive shell, Skill
-// meta-tool), and deferred tools (schemas already withheld; dropping them would
-// desync the deferred block and the skill unlock gate).
+// meta-tool, advisor), and deferred tools (schemas already withheld; dropping
+// them would desync the deferred block and the skill unlock gate).
 func toolRAGKeep(deferred []string) map[string]bool {
-	keep := map[string]bool{"Skill": true}
+	keep := map[string]bool{"Skill": true, AdvisorToolName: true}
 	for n := range toolRAGCore {
 		keep[n] = true
 	}

@@ -13,8 +13,8 @@ import (
 )
 
 // Users, identity-provider links and sessions (migration 0029_users.sql).
-// Nothing outside this package calls these yet: login still uses the single
-// ARTEX account in settings (server/auth.go).
+// Login reads users since 0034_rbac.sql (server/auth.go); roles and grants
+// are in rbac.go.
 
 // User sources: the only values the users.source CHECK allows.
 const (
@@ -91,6 +91,12 @@ type User struct {
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
+	// TokenVersion is the password version session tokens must carry
+	// (0034_rbac.sql); it rises on every password change.
+	TokenVersion int64 `json:"-"`
+	// MustChangePassword: the account may only change its password until it
+	// does (set for admins created through the API).
+	MustChangePassword bool `json:"must_change_password"`
 }
 
 // NewUser holds the fields CreateUser writes. An empty PasswordHash stores
@@ -104,12 +110,12 @@ type NewUser struct {
 	Source       string
 }
 
-const userCols = `id, username, display_name, email, COALESCE(password_hash, ''), source, is_break_glass, disabled_at, created_at, updated_at, last_login_at`
+const userCols = `id, username, display_name, email, COALESCE(password_hash, ''), source, is_break_glass, disabled_at, created_at, updated_at, last_login_at, token_version, must_change_password`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	if err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Source,
-		&u.IsBreakGlass, &u.DisabledAt, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt); err != nil {
+		&u.IsBreakGlass, &u.DisabledAt, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt, &u.TokenVersion, &u.MustChangePassword); err != nil {
 		return nil, err
 	}
 	return &u, nil

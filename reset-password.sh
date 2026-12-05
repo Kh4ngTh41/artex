@@ -2,11 +2,14 @@
 # =============================================================================
 # ARTEX admin password reset script
 #
-# The login username is fixed as ARTEX; the password is stored as a bcrypt hash in
-# the auth.password_hash key of the settings table. The same transaction increments
-# auth.password_version. This script uses pgcrypto to generate the bcrypt hash
-# in-database, compatible with the backend (x/crypto/bcrypt). The running process
-# reads that version only at startup, so ARTEX must be restarted after a reset.
+# Resets the password of the built-in ARTEX account. Since migration 0034 the
+# bcrypt hash is on the account's users row (users.password_hash) and the same
+# statement raises users.token_version, which signs out every earlier session;
+# the account is also re-enabled and bound to the admin role, so this script
+# recovers a locked-out instance. On a database from before 0034 it writes the
+# old settings rows (auth.password_hash, auth.password_version) instead. pgcrypto
+# generates the bcrypt hash in-database, compatible with the backend
+# (x/crypto/bcrypt). A running ARTEX picks the change up within a few seconds.
 #
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
@@ -29,6 +32,7 @@ set -euo pipefail
 
 PASS_KEY="auth.password_hash"
 VERSION_KEY="auth.password_version"
+ACCOUNT="ARTEX"
 BCRYPT_COST=10
 
 MODE=""            # local | docker (empty = auto-detect)
@@ -149,7 +153,25 @@ SQL=$(cat <<SQL
 \\set ON_ERROR_STOP on
 \\getenv newpw ARTEX_RESET_NEWPASS
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+SELECT EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'users' AND column_name = 'token_version'
+                 AND table_schema = current_schema()) AS has_users \\gset
 BEGIN;
+\\if :has_users
+DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM users WHERE lower(username) = lower('$ACCOUNT') AND source = 'local') THEN
+    RAISE EXCEPTION 'no local $ACCOUNT account in table users';
+  END IF;
+END \$\$;
+UPDATE users
+SET password_hash = crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)),
+    token_version = token_version + 1, must_change_password = FALSE,
+    disabled_at = NULL, updated_at = now()
+WHERE lower(username) = lower('$ACCOUNT') AND source = 'local';
+INSERT INTO rbac_user_roles (user_id, role_id)
+SELECT id, 'admin' FROM users WHERE lower(username) = lower('$ACCOUNT')
+ON CONFLICT DO NOTHING;
+\\else
 INSERT INTO settings(key, value)
 VALUES ('$PASS_KEY', crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)))
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
@@ -157,6 +179,7 @@ INSERT INTO settings(key, value)
 VALUES ('$VERSION_KEY', '1')
 ON CONFLICT (key) DO UPDATE
 SET value = (settings.value::bigint + 1)::text, updated_at = now();
+\\endif
 COMMIT;
 SQL
 )

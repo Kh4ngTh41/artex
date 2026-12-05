@@ -12,6 +12,12 @@ WorkingDirectory=/opt/artex
 Environment=ARTEX_JWT_KEY_DIR=/opt/artex/keys
 ExecStart=/opt/artex/artex -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788
 Restart=on-failure
+# Exit code 75 is a restart request from self-update (System Settings, Update):
+# restart at once, whatever Restart= says. Self-update also needs the service
+# user to have write access to the directory holding the binary; with the
+# root-owned /opt/artex below it reports "not writable" and changes nothing.
+RestartForceExitStatus=75
+SuccessExitStatus=75
 RestartSec=5s
 TimeoutStopSec=30s
 KillSignal=SIGTERM

@@ -14,15 +14,16 @@ import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { rbacApi } from "@/lib/rbac-api";
 
 import { initialLoginPageState, loginPageReducer } from "./_state/login-page.reducer";
 
 export default function LoginPage() {
   const router = useRouter();
   const [state, dispatch] = useReducer(loginPageReducer, initialLoginPageState);
-  const { password, agreed } = state.form;
+  const { username, password, newPassword, confirmPassword, agreed } = state.form;
   const { open: termsOpen, readToEnd } = state.terms;
-  const { checking, submitting: loading, error } = state.status;
+  const { checking, submitting: loading, error, mustChange, askCurrent } = state.status;
   const termsBodyRef = useRef<HTMLDivElement>(null);
 
   // Scroll to the bottom of the terms (including when everything fits without scrolling) to unlock "Agree".
@@ -48,7 +49,15 @@ export default function LoginPage() {
       // localStorage may still hold credentials while the cookie is gone. Sync first, then start a fresh request,
       // so a server-side guard or route cache cannot bounce the redirect back to the login page still in its checking state.
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      // A session that must choose a new password first stays here for the change form.
+      rbacApi
+        .me()
+        .then((me) => {
+          if (me.must_change_password)
+            dispatch({ type: "mustChangePassword", username: me.username, askCurrent: true });
+          else window.location.replace("/function/tasks");
+        })
+        .catch(() => window.location.replace("/function/tasks"));
       return;
     }
     api
@@ -68,14 +77,44 @@ export default function LoginPage() {
     }
     dispatch({ type: "submitStarted" });
     try {
-      const { token } = await api.login("ARTEX", password);
+      const { token, must_change_password } = await api.login(username.trim(), password);
       auth.setToken(token);
+      if (must_change_password) {
+        dispatch({ type: "mustChangePassword" });
+        return;
+      }
       window.location.replace("/function/tasks");
     } catch {
       dispatch({ type: "submitFailed", error: t("Incorrect username or password") });
     } finally {
       dispatch({ type: "submitFinished" });
     }
+  }
+
+  // A newly created administrator chooses a new password before the first sign-in completes.
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      dispatch({ type: "validationFailed", error: t("The two new passwords do not match") });
+      return;
+    }
+    dispatch({ type: "submitStarted" });
+    try {
+      await api.changePassword(password, newPassword);
+      // The change revokes the current session: sign in again with the new password.
+      const { token } = await api.login(username.trim(), newPassword);
+      auth.setToken(token);
+      window.location.replace("/function/tasks");
+    } catch (err) {
+      dispatch({ type: "submitFailed", error: err instanceof Error ? err.message : t("Password change failed") });
+    } finally {
+      dispatch({ type: "submitFinished" });
+    }
+  }
+
+  function handleCancelChange() {
+    auth.clearToken();
+    window.location.replace("/login");
   }
 
   if (checking) {
@@ -116,50 +155,109 @@ export default function LoginPage() {
           <div className="space-y-4 text-center">
             <h2 className="text-2xl font-medium tracking-tight">{t("Sign in")}</h2>
             <p className="mx-auto max-w-xl text-muted-foreground">
-              {t("Welcome back — enter your password to continue using ARTEX")}
+              {t("Welcome back — sign in to continue using ARTEX")}
             </p>
           </div>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="username">{t("Username")}</Label>
-              <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="password">{t("Password")}</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => dispatch({ type: "formChanged", patch: { password: e.target.value } })}
-                placeholder={t("Enter your password")}
-                autoFocus
-                autoComplete="current-password"
-              />
-            </div>
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id="agree-terms"
-                checked={agreed}
-                onCheckedChange={(v) => dispatch({ type: "formChanged", patch: { agreed: v === true } })}
-                className="mt-0.5"
-              />
-              <Label htmlFor="agree-terms" className="text-sm font-normal leading-relaxed text-muted-foreground">
-                {agreeBefore}
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: "termsChanged", patch: { open: true } })}
-                  className="mx-0.5 font-medium text-primary underline-offset-4 hover:underline"
-                >
-                  {t("Terms of Use")}
-                </button>
-                {agreeAfter}
-              </Label>
-            </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
-              {loading ? t("Signing in...") : t("Sign in")}
-            </Button>
-          </form>
+          {mustChange ? (
+            <form onSubmit={handleChangePassword} className="flex flex-col gap-4">
+              <p className="text-sm text-muted-foreground">
+                {t("Your administrator requires a new password before you continue.")}
+              </p>
+              {askCurrent && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="current-password">{t("Current password")}</Label>
+                  <Input
+                    id="current-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => dispatch({ type: "formChanged", patch: { password: e.target.value } })}
+                    autoComplete="current-password"
+                  />
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <Label htmlFor="new-password">{t("New password")}</Label>
+                <Input
+                  id="new-password"
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => dispatch({ type: "formChanged", patch: { newPassword: e.target.value } })}
+                  autoFocus
+                  autoComplete="new-password"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="confirm-password">{t("Confirm new password")}</Label>
+                <Input
+                  id="confirm-password"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => dispatch({ type: "formChanged", patch: { confirmPassword: e.target.value } })}
+                  autoComplete="new-password"
+                />
+              </div>
+              {error && <p className="text-sm text-destructive">{error}</p>}
+              <Button
+                type="submit"
+                className="w-full"
+                disabled={loading || !password || !newPassword || !confirmPassword}
+              >
+                {loading ? t("Saving…") : t("Change password and sign in")}
+              </Button>
+              <Button type="button" variant="ghost" onClick={handleCancelChange}>
+                {t("Cancel")}
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="username">{t("Username")}</Label>
+                <Input
+                  id="username"
+                  value={username}
+                  onChange={(e) => dispatch({ type: "formChanged", patch: { username: e.target.value } })}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="password">{t("Password")}</Label>
+                <Input
+                  id="password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => dispatch({ type: "formChanged", patch: { password: e.target.value } })}
+                  placeholder={t("Enter your password")}
+                  autoFocus
+                  autoComplete="current-password"
+                />
+              </div>
+              <div className="flex items-start gap-2">
+                <Checkbox
+                  id="agree-terms"
+                  checked={agreed}
+                  onCheckedChange={(v) => dispatch({ type: "formChanged", patch: { agreed: v === true } })}
+                  className="mt-0.5"
+                />
+                <Label htmlFor="agree-terms" className="text-sm font-normal leading-relaxed text-muted-foreground">
+                  {agreeBefore}
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: "termsChanged", patch: { open: true } })}
+                    className="mx-0.5 font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    {t("Terms of Use")}
+                  </button>
+                  {agreeAfter}
+                </Label>
+              </div>
+              {error && <p className="text-sm text-destructive">{error}</p>}
+              <Button type="submit" className="w-full" disabled={loading || !username.trim() || !password || !agreed}>
+                {loading ? t("Signing in...") : t("Sign in")}
+              </Button>
+            </form>
+          )}
         </div>
       </div>
 

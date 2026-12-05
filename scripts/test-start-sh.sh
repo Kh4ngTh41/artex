@@ -29,7 +29,7 @@ cd "$(dirname "$0")" || exit 1
 n=$(($(cat runs 2>/dev/null || echo 0) + 1))
 echo "$n" > runs
 echo "$$" > "pid.$n"
-[ "$n" -le "$(cat crashes)" ] && exit 1
+[ "$n" -le "$(cat crashes)" ] && exit "$(cat code 2>/dev/null || echo 1)"
 trap 'echo "run $n got SIGTERM" >> events; exit 0' TERM
 while :; do sleep 0.1; done
 FAKE
@@ -38,6 +38,7 @@ chmod +x "$tmp/artex"
 runs() { cat "$tmp/runs" 2>/dev/null || echo 0; }
 in_4s_backoff() { grep -q 'restarting in 4s' "$tmp/log" 2>/dev/null; }
 second_run_up() { [ -e "$tmp/pid.2" ]; }
+third_run_up() { [ -e "$tmp/pid.3" ]; }
 sup_gone() { ! kill -0 "$sup" 2>/dev/null; }
 
 # wait_for <seconds> <function>: poll until the function succeeds.
@@ -49,11 +50,12 @@ wait_for() {
   done
 }
 
-# launch <crashes>
+# launch <crashes> [exit code of the crashing runs, default 1]
 launch() {
   stop_all
   rm -f "$tmp"/runs "$tmp"/pid.* "$tmp"/events "$tmp"/log
   echo "$1" > "$tmp/crashes"
+  echo "${2:-1}" > "$tmp/code"
   "$sh" "$tmp/start.sh" > "$tmp/log" 2>&1 &
   sup=$!
 }
@@ -94,6 +96,22 @@ else
     echo "PASS: a crash is restarted and SIGTERM is forwarded to the running artex"
   else
     report "SIGTERM while artex runs"
+  fi
+fi
+
+# 3. Exit code 75 (self-update restart) relaunches at once, without a
+#    backoff, and a later SIGTERM still stops everything.
+launch 2 75
+if ! wait_for 2 third_run_up; then
+  report "exit 75 was not restarted at once"
+elif grep -q 'restarting in' "$tmp/log"; then
+  report "exit 75 went through the crash backoff"
+else
+  kill -TERM "$sup"
+  if wait_for 5 sup_gone && grep -q 'restart requested' "$tmp/log"; then
+    echo "PASS: exit 75 restarts artex immediately"
+  else
+    report "SIGTERM after an exit-75 restart"
   fi
 fi
 

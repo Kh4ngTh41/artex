@@ -49,239 +49,186 @@ func TestPasswordVersionClaim(t *testing.T) {
 	}
 }
 
-func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
+// authServer returns a Server on the test database whose built-in account is
+// a fresh, unique username (authUser), removed when the test ends.
+func authServer(t *testing.T) *Server {
+	t.Helper()
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
-	defer m.Close()
-
-	stamp := time.Now().UnixNano()
+	t.Cleanup(func() { m.Close() })
 	s := &Server{
-		m:              m,
-		jwtKey:         []byte("0123456789abcdef0123456789abcdef"),
-		loginLimit:     newLoginLimiter(time.Now),
-		pwdLimit:       newLoginLimiter(time.Now),
-		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
-		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
+		m:          m,
+		jwtKey:     []byte("0123456789abcdef0123456789abcdef"),
+		loginLimit: newLoginLimiter(time.Now),
+		pwdLimit:   newLoginLimiter(time.Now),
+		authUser:   fmt.Sprintf("test-admin-%d", time.Now().UnixNano()),
 	}
-	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
-	})
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM users WHERE username=$1`, s.authUser) })
+	return s
+}
 
+// initAuth sets the built-in account's password through authInit and returns
+// the issued token.
+func initAuth(t *testing.T, s *Server, password string) string {
+	t.Helper()
 	s.setupToken = "setup-ok"
-	initBody := `{"password":"correct-horse-1","setup_token":"setup-ok"}`
 	w := httptest.NewRecorder()
-	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(initBody)))
+	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(fmt.Sprintf(`{"password":%q,"setup_token":"setup-ok"}`, password))))
 	if w.Code != 200 {
 		t.Fatalf("init status=%d body=%s", w.Code, w.Body.String())
 	}
-	var issued struct {
+	return tokenFrom(t, w)
+}
+
+func tokenFrom(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var out struct {
 		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &issued); err != nil || issued.Token == "" {
-		t.Fatalf("init token: %v body=%s", err, w.Body.String())
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Token == "" {
+		t.Fatalf("no token: %v body=%s", err, w.Body.String())
 	}
-	if !s.sessionOK(issued.Token) {
+	return out.Token
+}
+
+func loginAs(s *Server, username, password string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, username, password))))
+	return w
+}
+
+func TestChangePasswordRevokesOldToken(t *testing.T) {
+	s := authServer(t)
+	issued := initAuth(t, s, "correct-horse-1")
+	if !s.sessionOK(issued) {
 		t.Fatal("token from init was rejected")
 	}
 
 	change := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-1","new_password":"correct-horse-2"}`))
-	change.Header.Set("Authorization", "Bearer "+issued.Token)
-	w = httptest.NewRecorder()
+	change.Header.Set("Authorization", "Bearer "+issued)
+	w := httptest.NewRecorder()
 	s.authChangePassword(w, change)
 	if w.Code != 200 {
 		t.Fatalf("change status=%d body=%s", w.Code, w.Body.String())
 	}
-	if s.sessionOK(issued.Token) {
+	if s.sessionOK(issued) {
 		t.Fatal("token from before the password change is still accepted")
 	}
-
-	w = httptest.NewRecorder()
-	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-2"}`)))
+	if w := loginAs(s, s.authUser, "correct-horse-1"); w.Code != 401 {
+		t.Fatalf("old password after the change: status=%d", w.Code)
+	}
+	w = loginAs(s, s.authUser, "correct-horse-2")
 	if w.Code != 200 {
 		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
 	}
-	var logged struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &logged); err != nil || logged.Token == "" {
-		t.Fatalf("login token: %v body=%s", err, w.Body.String())
-	}
-	if !s.sessionOK(logged.Token) {
+	logged := tokenFrom(t, w)
+	if !s.sessionOK(logged) {
 		t.Fatal("replacement token was rejected")
 	}
 
 	reached := false
 	s.requireAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		reached = true
-	})).ServeHTTP(httptest.NewRecorder(), requestWithToken("GET", "/api/tasks", issued.Token))
+	})).ServeHTTP(httptest.NewRecorder(), requestWithToken("GET", "/api/tasks", issued))
 	if reached {
 		t.Fatal("revoked token reached a protected handler")
 	}
 
-	if _, err := m.pg.Exec(`UPDATE settings SET value='not-a-number' WHERE key=$1`, s.authVersionKey); err != nil {
-		t.Fatal(err)
-	}
-	before := s.pwdVersion.Load()
-	fail := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-2","new_password":"correct-horse-3"}`))
-	fail.Header.Set("Authorization", "Bearer "+logged.Token)
+	// A wrong current password changes nothing.
+	fail := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"wrong-horse-9","new_password":"correct-horse-3"}`))
+	fail.Header.Set("Authorization", "Bearer "+logged)
 	w = httptest.NewRecorder()
 	s.authChangePassword(w, fail)
-	if w.Code != 500 {
-		t.Fatalf("failed save status=%d want 500 body=%s", w.Code, w.Body.String())
+	if w.Code != 403 {
+		t.Fatalf("wrong current password: status=%d want 403 body=%s", w.Code, w.Body.String())
 	}
-	if s.pwdVersion.Load() != before {
-		t.Fatalf("version moved from %d to %d after a failed save", before, s.pwdVersion.Load())
-	}
-	if !s.sessionOK(logged.Token) {
-		t.Fatal("a failed save revoked the current token")
-	}
-	w = httptest.NewRecorder()
-	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-2"}`)))
-	if w.Code != 200 {
-		t.Fatalf("old password after a failed save: status=%d body=%s", w.Code, w.Body.String())
-	}
-	w = httptest.NewRecorder()
-	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-3"}`)))
-	if w.Code == 200 {
-		t.Fatal("new password was stored even though the version write failed")
+	if !s.sessionOK(logged) {
+		t.Fatal("a failed change revoked the current token")
 	}
 }
 
-func TestUnreadablePasswordVersionRejectsSessions(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	defer m.Close()
-	key := []byte("0123456789abcdef0123456789abcdef")
-	s := &Server{m: m, jwtKey: key, loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
-	s.authVersionKey = fmt.Sprintf("test.password_version.%d", time.Now().UnixNano())
-	tok, err := signJWTVersion(key, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.applyPasswordVersion(1)
+// A database that cannot be read rejects every session and login: a read
+// failure is never taken as "allowed".
+func TestUnreadableDatabaseRejectsSessions(t *testing.T) {
+	s := authServer(t)
+	tok := initAuth(t, s, "correct-horse-1")
 	if !s.sessionOK(tok) {
 		t.Fatal("token was rejected before the read failed")
 	}
-	if err := m.pg.Close(); err != nil {
+	if err := s.m.pg.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s.loadPasswordVersion()
-	if s.pwdState.Load() != pwdUnreadable {
-		t.Fatalf("state=%d want unreadable", s.pwdState.Load())
-	}
+	s.invalidateAccess()
 	if s.sessionOK(tok) {
-		t.Fatal("accepted a token while the password version was unreadable")
+		t.Fatal("accepted a token while the database was unreadable")
 	}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-1","new_password":"correct-horse-2"}`))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	s.authChangePassword(w, req)
-	if w.Code != 401 {
-		t.Fatalf("change while unreadable: status=%d want 401 body=%s", w.Code, w.Body.String())
-	}
-}
-
-func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	defer m.Close()
-
-	stamp := time.Now().UnixNano()
-	s := &Server{
-		m:              m,
-		jwtKey:         []byte("0123456789abcdef0123456789abcdef"),
-		loginLimit:     newLoginLimiter(time.Now),
-		pwdLimit:       newLoginLimiter(time.Now),
-		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
-		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
-	}
-	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
-	})
-	s.setupToken = "setup-ok"
-	w := httptest.NewRecorder()
-	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(`{"password":"correct-horse-1","setup_token":"setup-ok"}`)))
-	if w.Code != 200 {
-		t.Fatalf("init status=%d body=%s", w.Code, w.Body.String())
-	}
-	if _, err := m.pg.Exec(`UPDATE settings SET value='not-a-number' WHERE key=$1`, s.authVersionKey); err != nil {
-		t.Fatal(err)
-	}
-	s.pwdVersion.Store(99)
-	s.loadPasswordVersion()
-	if s.pwdState.Load() != pwdUnreadable {
-		t.Fatalf("state=%d want unreadable", s.pwdState.Load())
+	// 503, not 401: an outage must not sign the console out.
+	if w.Code != 503 {
+		t.Fatalf("change while unreadable: status=%d want 503 body=%s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`)))
+	req = httptest.NewRequest("GET", "/api/tasks", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	s.requireAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("an unreadable session reached the handler")
+	})).ServeHTTP(w, req)
 	if w.Code != 503 {
+		t.Fatalf("API request while unreadable: status=%d want 503 body=%s", w.Code, w.Body.String())
+	}
+	if w := loginAs(s, s.authUser, "correct-horse-1"); w.Code != 503 {
 		t.Fatalf("login while unreadable: status=%d want 503 body=%s", w.Code, w.Body.String())
 	}
-	if s.pwdState.Load() != pwdUnreadable {
-		t.Fatal("a failed reread opened sessions")
-	}
-
-	if _, err := m.pg.Exec(`UPDATE settings SET value='1' WHERE key=$1`, s.authVersionKey); err != nil {
-		t.Fatal(err)
-	}
-	w = httptest.NewRecorder()
-	s.authLogin(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`)))
-	if w.Code != 200 {
-		t.Fatalf("login after the version can be read: status=%d body=%s", w.Code, w.Body.String())
-	}
-	if s.pwdState.Load() != pwdReady || s.pwdVersion.Load() != 1 {
-		t.Fatalf("state=%d version=%d, want ready at 1", s.pwdState.Load(), s.pwdVersion.Load())
-	}
-	var logged struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &logged); err != nil || logged.Token == "" {
-		t.Fatalf("login token: %v body=%s", err, w.Body.String())
-	}
-	if !s.sessionOK(logged.Token) {
-		t.Fatal("token from the healed login was rejected")
-	}
 }
 
-func TestAbsentPasswordVersionKeepsSessions(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
+// Tokens issued before user accounts (subject ARTEX, no uid) resolve to the
+// built-in account and are held to its password version, as before: version
+// 0 accepts any, a later version only tokens that carry it.
+func TestLegacyTokenResolvesToBuiltinAccount(t *testing.T) {
+	s := authServer(t)
+	if _, err := s.m.pg.InitAdminPassword(s.authUser, "$2a$10$abcdefghijklmnopqrstuuJ0123456789abcdefghijklmnopqrstu"); err != nil {
+		t.Fatal(err)
 	}
-	defer m.Close()
-	key := []byte("0123456789abcdef0123456789abcdef")
-	s := &Server{
-		m:              m,
-		jwtKey:         key,
-		authVersionKey: fmt.Sprintf("test.missing.version.%d", time.Now().UnixNano()),
+	// Simulate an account migrated at password version 0.
+	if _, err := s.m.pg.Exec(`UPDATE users SET token_version=0 WHERE username=$1`, s.authUser); err != nil {
+		t.Fatal(err)
 	}
-	s.loadPasswordVersion()
-	if s.pwdState.Load() != pwdReady || s.pwdVersion.Load() != 0 {
-		t.Fatalf("state=%d version=%d, want ready at 0", s.pwdState.Load(), s.pwdVersion.Load())
-	}
-	tok, err := signJWT(key)
+	s.invalidateAccess()
+	legacy, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.sessionOK(tok) {
-		t.Fatal("a token was rejected when no password version is stored")
+	p, ok := s.sessionPrincipal(legacy)
+	if !ok || !p.Admin || p.Username != s.authUser {
+		t.Fatalf("legacy token at version 0: %+v %v; want the built-in admin", p, ok)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE users SET token_version=3 WHERE username=$1`, s.authUser); err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateAccess()
+	old, _ := signJWTVersion(s.jwtKey, 2)
+	current, _ := signJWTVersion(s.jwtKey, 3)
+	if s.sessionOK(legacy) || s.sessionOK(old) {
+		t.Fatal("a legacy token from an older password version was accepted")
+	}
+	if !s.sessionOK(current) {
+		t.Fatal("a legacy token at the current version was rejected")
+	}
+	// A uid-less token for any other subject is not a session.
+	other, _ := signUserJWT(s.jwtKey, 0, "mallory", 3)
+	if s.sessionOK(other) {
+		t.Fatal("a uid-less token for another subject was accepted")
 	}
 }
 
 func TestStreamLogsStopsWhenPasswordVersionChanges(t *testing.T) {
-	key := []byte("0123456789abcdef0123456789abcdef")
-	s := &Server{jwtKey: key}
-	s.applyPasswordVersion(1)
-	tok, err := signJWTVersion(key, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := authServer(t)
+	tok := initAuth(t, s, "correct-horse-1")
 	_, cursor := logSink.recent(0, 1)
 	ready := make(chan struct{})
 	var once sync.Once
@@ -299,7 +246,14 @@ func TestStreamLogsStopsWhenPasswordVersionChanges(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("log stream did not start")
 	}
-	s.applyPasswordVersion(2)
+	u, err := s.m.pg.GetUserByUsername(s.authUser)
+	if err != nil || u == nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.m.pg.RotateUserPassword(u.ID, "$2a$10$abcdefghijklmnopqrstuuJ0123456789abcdefghijklmnopqrstu", false); err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateAccess()
 	logSink.add(LogLine{Text: "after password change"})
 	select {
 	case <-done:

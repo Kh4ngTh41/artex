@@ -62,7 +62,7 @@ export function ChangePasswordDialog({
 
   // The username stays bold; it is placed through a placeholder so the sentence is translated whole.
   const [descBefore, descAfter = ""] = t(
-    "The username is fixed as {username}. Enter the current password to verify; login tokens issued before the change stay valid until they expire.",
+    "Signed in as {username}. Enter the current password to verify; the change ends every session of this account, including this one, and you sign in again with the new password.",
   ).split("{username}");
 
   return (

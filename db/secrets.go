@@ -438,7 +438,7 @@ func ParseSecretKey(s string) ([]byte, error) {
 
 // RotateSecretKey decrypts every sealed secret across all secretColumns with
 // oldKey, re-encrypts them under newKey with fresh nonces, and optionally
-// increments auth.password_version to invalidate all existing JWT sessions, all
+// raises every users.token_version to invalidate all existing JWT sessions, all
 // inside one atomic database transaction under the schema advisory lock.
 func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalidateSessions bool) (rotated int, newPwdVersion int64, err error) {
 	oldBox, err := newSecretBox(oldKey)
@@ -533,18 +533,14 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		}
 
 		if invalidateSessions {
-			var rawVer string
-			var cur int64
-			err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='auth.password_version'`).Scan(&rawVer)
-			if err != nil && err != sql.ErrNoRows {
-				return fmt.Errorf("read auth.password_version: %w", err)
-			}
-			if err == nil {
-				_, _ = fmt.Sscan(strings.TrimSpace(rawVer), &cur)
-			}
-			newPwdVersion = cur + 1
-			if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES ('auth.password_version', $1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, fmt.Sprintf("%d", newPwdVersion)); err != nil {
-				return fmt.Errorf("bump auth.password_version: %w", err)
+			// Every user's token version rises (users.token_version, 0034), so
+			// no session token issued before the rotation is accepted.
+			// newPwdVersion reports the highest new version. A server still
+			// running caches accesses for a few seconds; restart it anyway to
+			// load the new keys.
+			if err := tx.QueryRowContext(ctx, `WITH b AS (UPDATE users SET token_version = token_version + 1 RETURNING token_version)
+SELECT COALESCE(max(token_version), 0) FROM b`).Scan(&newPwdVersion); err != nil {
+				return fmt.Errorf("bump users.token_version: %w", err)
 			}
 		}
 

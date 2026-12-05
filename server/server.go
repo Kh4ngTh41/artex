@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -85,16 +84,13 @@ type Server struct {
 
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
-	// pwdVersion is auth.password_version, a counter. Zero means no password
-	// change is stored yet, and any valid token is accepted. pwdState is
-	// pwdUnreadable when that counter could not be read; every session is
-	// rejected until login reads it again.
-	pwdVersion atomic.Int64
-	pwdState   atomic.Int32
-	// authHashKey and authVersionKey override the settings keys. Empty uses
-	// the production keys. Tests set unique keys so a shared database is left alone.
-	authHashKey    string
-	authVersionKey string
+	// accessCache holds resolved user accesses for the session check (rbac.go).
+	accessCache accessCache
+	// authUser overrides the built-in account's username ("ARTEX"). Tests set
+	// a unique name so a shared database is left alone.
+	authUser string
+	// update is the self-update state (update.go).
+	update updateState
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -247,7 +243,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		})
 	}
 	s.initSetupToken()
-	s.loadPasswordVersion()
 	s.initSideQuestions()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
@@ -845,6 +840,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 	s.registerReportRoutes(mux)
+	s.registerRBACRoutes(mux)
+	s.registerUpdateRoutes(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)

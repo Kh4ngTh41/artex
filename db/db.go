@@ -222,6 +222,18 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}
+		// The role tables come from 0034; a database opened with an earlier
+		// migration set (migration tests) has none to seed.
+		var hasRoles bool
+		if err := conn.QueryRowContext(context.Background(), `SELECT to_regclass('rbac_roles') IS NOT NULL`).Scan(&hasRoles); err != nil {
+			return fmt.Errorf("seed roles: %w", err)
+		}
+		if !hasRoles {
+			return nil
+		}
+		if err := d.EnsureRBAC(); err != nil {
+			return fmt.Errorf("seed roles: %w", err)
+		}
 		return nil
 	})
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/mcpbridge"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 )
 
@@ -153,6 +155,14 @@ func run() int {
 	// GET /api/health can report them to the frontend top bar.
 	server.BuildVersion = version
 	server.BuildCommit = revision
+
+	// Self-update: finish (or roll back) a staged upgrade before anything
+	// else starts. It runs here, after the exec shim dispatch and the
+	// environment seal re-exec in main, so neither burns an attempt.
+	upd := selfUpdateConfig()
+	if upd.boot == selfupdate.Restart {
+		return selfupdate.ExitRestart
+	}
 
 	printBanner(*addr)
 
@@ -293,7 +303,14 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	// Restart for self-update: shut down as on SIGTERM, then exit 75 so the
+	// supervisor (start.sh, systemd RestartForceExitStatus=75) relaunches.
+	var restartRequested atomic.Bool
+	upd.cfg.Restart = func() {
+		restartRequested.Store(true)
+		shutdown(agent.AbortShutdown)
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSelfUpdate(upd.cfg), server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -305,6 +322,15 @@ func run() int {
 		IdleTimeout:       2 * time.Minute,
 	}
 
+	if upd.cfg.PathErr == nil && !upd.cfg.InContainer {
+		go func() {
+			select {
+			case <-time.After(selfupdate.SettleDelay):
+				selfupdate.Settle(upd.cfg.Paths)
+			case <-ctx.Done():
+			}
+		}()
+	}
 	go func() {
 		slog.Info("ARTEX backend listening", "version", version, "addr", *addr, "data", *dataDir, "workers", mgr.Workers())
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -337,7 +363,30 @@ func run() int {
 	if httpErr != nil || drainErr != nil {
 		return 1
 	}
+	if restartRequested.Load() {
+		slog.Info("[update] exiting for the supervisor to restart", "code", selfupdate.ExitRestart)
+		return selfupdate.ExitRestart
+	}
 	return 0
+}
+
+type selfUpdateSetup struct {
+	cfg  server.SelfUpdateConfig
+	boot selfupdate.Action
+}
+
+// selfUpdateConfig reads ARTEX_UPDATE_REPO once and runs selfupdate.Bootstrap
+// on a host install. In a container nothing is touched: self-update is off.
+func selfUpdateConfig() selfUpdateSetup {
+	var out selfUpdateSetup
+	out.cfg.InContainer = selfupdate.InContainer()
+	out.cfg.Repo, out.cfg.RepoErr = selfupdate.RepoFromEnv()
+	out.cfg.Paths, out.cfg.PathErr = selfupdate.ResolvePaths()
+	if out.cfg.InContainer || out.cfg.PathErr != nil {
+		return out
+	}
+	out.boot, out.cfg.Boot = selfupdate.Bootstrap(out.cfg.Paths, server.SelfUpdateEnv())
+	return out
 }
 
 // shutdownContext deliberately does not derive from signalCtx. If it did, the
@@ -411,7 +460,7 @@ func runExportEgressGuardScope(tasksCSV string, out io.Writer) int {
 }
 
 // runRotateSecrets atomically re-encrypts database secrets from oldPath to
-// newPath and increments auth.password_version to invalidate active sessions.
+// newPath and raises every users.token_version to invalidate active sessions.
 func runRotateSecrets(oldPath, newPath string) int {
 	if strings.TrimSpace(oldPath) == "" || strings.TrimSpace(newPath) == "" {
 		slog.Error("[rotate-secrets] both -rotate-old-secret-file and -rotate-new-secret-file are required")
@@ -456,7 +505,7 @@ func runRotateSecrets(oldPath, newPath string) int {
 		slog.Error("[rotate-secrets] database secret rotation failed", "err", err)
 		return 1
 	}
-	slog.Info("[rotate-secrets] completed", "rotated_values", rotated, "auth_password_version", pwdVer)
+	slog.Info("[rotate-secrets] completed", "rotated_values", rotated, "token_version", pwdVer)
 	return 0
 }
 

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 type fakeClock struct{ t time.Time }
@@ -22,19 +24,19 @@ func newFakeClock() *fakeClock { return &fakeClock{t: time.Date(2026, 1, 1, 0, 0
 // oldPassword is 8 characters: valid under the old minimum, too short for a new password now.
 const oldPassword = "abcd1234"
 
-// loginServer returns a Server whose login reads a stored hash of oldPassword
-// from a stub instead of PostgreSQL.
+// loginServer returns a Server whose login finds the ARTEX user with a hash
+// of oldPassword through a stub instead of PostgreSQL.
 func loginServer(t *testing.T, clk *fakeClock) (*Server, func(remote, password string, hdr map[string]string) *httptest.ResponseRecorder) {
 	t.Helper()
 	hash, err := bcrypt.GenerateFromPassword([]byte(oldPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	getSetting := func(key string) (string, bool, error) {
-		if key != authPassKey {
-			return "", false, nil
+	lookup := func(name string) (*db.User, error) {
+		if !strings.EqualFold(name, "ARTEX") {
+			return nil, nil
 		}
-		return string(hash), true, nil
+		return &db.User{ID: 1, Username: "ARTEX", PasswordHash: string(hash), Source: db.UserSourceLocal}, nil
 	}
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(clk.now), pwdLimit: newLoginLimiter(clk.now)}
 	post := func(remote, password string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -45,7 +47,7 @@ func loginServer(t *testing.T, clk *fakeClock) (*Server, func(remote, password s
 			r.Header.Set(k, v)
 		}
 		w := httptest.NewRecorder()
-		s.login(w, r, getSetting)
+		s.login(w, r, lookup)
 		return w
 	}
 	return s, post

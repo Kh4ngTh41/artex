@@ -75,25 +75,37 @@ func TestUsersMigrationFreshInstall(t *testing.T) {
 	}
 }
 
-// An upgrade seeds ARTEX without copying the password hash: login still reads
-// the setting, which stays as it was. A rerun leaves an existing ARTEX row (in
-// any letter case) unchanged.
-func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
+// An upgrade moves the ARTEX password from the settings rows onto its users
+// row (0034_rbac.sql), with its password version, binds it to the admin role
+// and removes the settings copies. A rerun leaves an existing ARTEX row (in
+// any letter case) and its hash unchanged.
+func TestUsersMigrationUpgradeMovesPasswordToUser(t *testing.T) {
 	dsn, d := openScratch(t, "users_upgrade")
 	// Simulate a database from before 0029 that already has a password.
-	if _, err := d.Exec(`DROP TABLE user_sessions, user_identities, users`); err != nil {
+	if _, err := d.Exec(`DROP TABLE auth_audit, rbac_user_roles, user_sessions, user_identities, users`); err != nil {
 		t.Fatal(err)
 	}
 	const hash = "$2a$10$abcdefghijklmnopqrstuuJ0123456789abcdefghijklmnopqrstu"
 	if err := d.SetSetting("auth.password_hash", hash); err != nil {
 		t.Fatal(err)
 	}
-	d = rerunUsersMigration(t, d, dsn)
-	if u := mustBreakGlass(t, d); u.PasswordHash != "" {
-		t.Fatalf("password_hash = %q, want none: the hash stays in the setting", u.PasswordHash)
+	if err := d.SetSetting("auth.password_version", "7"); err != nil {
+		t.Fatal(err)
 	}
-	if got, _, err := d.GetSetting("auth.password_hash"); err != nil || got != hash {
-		t.Fatalf("setting after migration = %q, %v; want it unchanged", got, err)
+	d = rerunUsersMigration(t, d, dsn)
+	u := mustBreakGlass(t, d)
+	if u.PasswordHash != hash || u.TokenVersion != 7 || u.MustChangePassword {
+		t.Fatalf("ARTEX after upgrade = hash %q version %d must_change %v; want the old hash, version 7, no forced change",
+			u.PasswordHash, u.TokenVersion, u.MustChangePassword)
+	}
+	for _, k := range []string{"auth.password_hash", "auth.password_version"} {
+		if got, ok, err := d.GetSetting(k); err != nil || ok {
+			t.Fatalf("setting %s after migration = %q, %v, %v; want it removed", k, got, ok, err)
+		}
+	}
+	acc, err := d.ResolveAccess(u.ID)
+	if err != nil || acc == nil || !acc.Admin {
+		t.Fatalf("ARTEX access = %+v, %v; want admin", acc, err)
 	}
 
 	// The seed is not re-applied over an existing row.
@@ -104,7 +116,7 @@ func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
 	if n := countUsers(t, d); n != 1 {
 		t.Fatalf("users after rerun = %d, want 1", n)
 	}
-	u := mustBreakGlass(t, d)
+	u = mustBreakGlass(t, d)
 	if u.Username != "artex" || u.PasswordHash != "kept" {
 		t.Fatalf("rerun changed the existing user: %+v", u)
 	}
@@ -133,7 +145,7 @@ WHERE contype='c' AND conrelid IN ('users'::regclass, 'user_identities'::regclas
 		"user_identities_provider_nonblank", "user_identities_subject_nonblank",
 		"user_sessions_client_ip_len", "user_sessions_id_nonblank", "user_sessions_user_agent_len",
 		"users_break_glass_local", "users_password_local_only", "users_source_valid",
-		"users_username_limits", "users_username_nonblank",
+		"users_token_version_nonneg", "users_username_limits", "users_username_nonblank",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("CHECK constraints = %v, want %v", names, want)

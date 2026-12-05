@@ -1,0 +1,7 @@
+# Local development: run only PostgreSQL in Docker and publish it on loopback,
+# for an ARTEX binary built and run on the host (scripts/run-local.sh).
+#   docker compose -f docker-compose.yml -f docker-compose.db.yml up -d postgres
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${ARTEX_LOCAL_PG_PORT:-55432}:5432"

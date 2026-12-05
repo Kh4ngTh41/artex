@@ -654,6 +654,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystem(goal, p.workDir, taskDir) + frameLessonsBlock(p.lessonsBlock)
+	sysBody += projectDocsBlock(ts, taskID) // operator-attached project documents, capped; credentials by reference only
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)

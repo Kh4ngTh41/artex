@@ -13,6 +13,10 @@ export ARTEX_PG_PASSWORD="$(envval POSTGRES_PASSWORD)"
 export ARTEX_PG_DBNAME="$(envval POSTGRES_DB)"; ARTEX_PG_DBNAME="${ARTEX_PG_DBNAME:-artex}"
 export ARTEX_PG_SSLMODE=disable
 export ARTEX_SANDBOX=off
+# Development-only: a non-root host run cannot drop agent processes to another
+# uid, so the fail-closed isolation self-test is opted out explicitly. Agent
+# commands run as your user and can read your files.
+export ARTEX_ALLOW_UNISOLATED=1
 tok="$(envval CLAUDE_CODE_OAUTH_TOKEN)"; [ -n "$tok" ] && export CLAUDE_CODE_OAUTH_TOKEN="$tok"
 unset ARTEX_RUNNER_URL ARTEX_RUNNER_TOKEN
 cd local

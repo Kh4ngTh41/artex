@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/agent/ccprovider"
 	"github.com/Autumn-27/artex/archivestore"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -64,6 +65,10 @@ type Server struct {
 	// SPA; ccBackend is nil unless ARTEX_WORKER_BACKEND=claude-code is usable.
 	ccRegistry *mcpbridge.Registry
 	ccBackend  *agent.ClaudeCodeBackend
+	// ccProvider serves every claude-code LLM profile
+	// (docs/claude-code-provider.md); its tools reach the CLI through
+	// ccRegistry in held mode.
+	ccProvider *ccprovider.Manager
 
 	execPriv      ExecPrivilege // identity agent processes run under; zero keeps the server's own
 	isolation     IsolationStatus
@@ -341,6 +346,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
+	// The MCP bridge and the claude-code provider exist before any LLM
+	// provider is built. The provider captures CLAUDE_CODE_OAUTH_TOKEN here,
+	// before the scrub below drops it from the environment.
+	s.ccRegistry = mcpbridge.NewRegistry()
+	s.ccProvider = ccprovider.NewManager(ccprovider.OptionsFromEnv(m.dir, s.ccRegistry))
+	ccprovider.SetDefault(s.ccProvider)
 	// precedence: persisted DB config > env.
 	if cfg, ok := s.loadLLMConfig(); ok {
 		if err := s.applyLLM(cfg); err != nil {
@@ -359,7 +370,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	// Claude Code worker backend: read its settings (including the API key)
 	// before the scrub below drops them from the environment.
-	s.ccRegistry = mcpbridge.NewRegistry()
 	// The CLI and its built-in Bash run in the panel process, outside the per-task
 	// worker container, so the backend is refused while ARTEX_SANDBOX=required.
 	if os.Getenv("ARTEX_WORKER_BACKEND") == "claude-code" && s.sandboxMode == sandbox.ModeRequired {
@@ -1640,7 +1650,9 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	// headers. Neither secret follows a changed endpoint or egress proxy.
 	s.cfgMu.Lock()
 	if sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, s.llmCfg.Provider(), s.llmCfg.BaseURL, s.llmCfg.Proxy) {
-		if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+		// claude-code is keyless (the server's CLAUDE_CODE_OAUTH_TOKEN), but a
+		// saved setup-token still stays with its profile.
+		if cfg.APIKey == "" && (cfg.NeedsAPIKey() || cfg.Format == agent.FormatClaudeCode) {
 			cfg.APIKey = s.llmCfg.APIKey
 		}
 		if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
@@ -1786,6 +1798,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.UserAgent = ua
+	if cfg.Format == agent.FormatClaudeCode {
+		s.testClaudeCode(w, r, cfg, stored)
+		return
+	}
 	cfg.CustomHeaders = req.CustomHeaders
 	if stored != nil && cfg.CustomHeaders == "" && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy) {
 		cfg.CustomHeaders = stored.CustomHeaders
@@ -1870,6 +1886,33 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+	})
+}
+
+// testClaudeCode runs the connection test of a claude-code profile. The CLI
+// talks to Anthropic itself, so the URL guard, proxy and custom headers do not
+// apply. The credential is the form's, else the stored profile's (only when
+// it was saved for this format), else the server's CLAUDE_CODE_OAUTH_TOKEN,
+// which the provider picks up on its own.
+func (s *Server) testClaudeCode(w http.ResponseWriter, r *http.Request, cfg agent.Config, stored *db.LLMProfile) {
+	if cfg.APIKey == "" {
+		if stored != nil && stored.Format == string(agent.FormatClaudeCode) {
+			cfg.APIKey = strings.TrimSpace(stored.APIKey)
+		} else if stored == nil {
+			s.cfgMu.Lock()
+			if s.llmCfg.Format == agent.FormatClaudeCode {
+				cfg.APIKey = s.llmCfg.APIKey
+			}
+			s.cfgMu.Unlock()
+		}
+	}
+	lat, reply, err := agent.TestConnection(r.Context(), cfg)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
 	})

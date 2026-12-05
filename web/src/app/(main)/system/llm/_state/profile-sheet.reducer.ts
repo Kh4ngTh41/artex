@@ -9,8 +9,9 @@ import { setSlice } from "@/lib/reducers/slice";
 import type { LLMRetryOverride } from "@/lib/types";
 
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
-// keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
+// keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1);
+// "claude-code" runs the Claude Code CLI (key optional: the server token is the fallback).
+export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway" | "claude-code";
 
 export type ProfileForm = {
   name: string;

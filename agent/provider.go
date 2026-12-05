@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent/ccprovider"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -157,6 +158,16 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatClaudeCode marks a profile served by the official `claude` CLI run
+// headless (docs/claude-code-provider.md): a Claude subscription through
+// `claude setup-token`, or an Anthropic API key. It is keyless in the sense
+// of NeedsAPIKey: with no api_key the server's CLAUDE_CODE_OAUTH_TOKEN is used.
+// base_url, proxy, custom headers and max tokens do not apply.
+const FormatClaudeCode llm.Format = "claude-code"
+
+// defaultClaudeCodeModel is the model of a claude-code profile with none set.
+const defaultClaudeCodeModel = "claude-sonnet-5-5"
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -186,8 +197,9 @@ func normalizeOllamaBaseURL(raw string) string {
 }
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// usable. Ollama (local server) is keyless, and claude-code falls back to the
+// server's CLAUDE_CODE_OAUTH_TOKEN; every other format needs one.
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatClaudeCode }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -293,6 +305,14 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "claude-code":
+		c.Format = FormatClaudeCode
+		// No key here: the provider then uses CLAUDE_CODE_OAUTH_TOKEN
+		// captured at startup.
+		c.BaseURL, c.Proxy = "", ""
+		if c.Model == "" {
+			c.Model = defaultClaudeCodeModel
+		}
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		c.APIKey = strings.TrimSpace(os.Getenv("ARTEX_LLM_API_KEY"))
@@ -351,6 +371,13 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "claude-code":
+		c.Format = FormatClaudeCode
+		// The CLI talks to Anthropic itself: no endpoint or proxy applies.
+		c.BaseURL, c.Proxy = "", ""
+		if c.Model == "" {
+			c.Model = defaultClaudeCodeModel
+		}
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
@@ -388,6 +415,8 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatClaudeCode:
+		return "claude-code"
 	}
 	return "anthropic"
 }
@@ -414,6 +443,16 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if c.Format == FormatClaudeCode {
+		// Served by the server-wide ccprovider.Manager, resolved per call so
+		// a provider built before the server installs it still works.
+		return ccprovider.NewLazy(ccprovider.Profile{
+			Name:   c.Model,
+			Model:  c.Model,
+			Effort: c.ReasoningEffort,
+			APIKey: c.APIKey,
+		}), nil
+	}
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
 	if err != nil {
 		return nil, err
@@ -662,6 +701,9 @@ func ValidateUserAgent(raw string) (string, error) {
 // just the collapsed ok/err the UI shows. Bodies are clipped to keep a chatty
 // SSE stream from flooding the log.
 func logTestConnection(c Config, capt *llmrec.Capture) {
+	if c.Format == FormatClaudeCode {
+		return // no HTTP from this process: the CLI makes the call
+	}
 	attempts := capt.Attempts()
 	if c.Format == FormatBedrockGateway {
 		if len(attempts) == 0 {
@@ -712,7 +754,11 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	if err != nil {
 		return 0, "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeout := 30 * time.Second
+	if c.Format == FormatClaudeCode {
+		timeout = 120 * time.Second // CLI start-up plus a model round trip
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// Capture the raw wire messages: what a connection test most needs to see is
 	// exactly what the gateway returned (status code + response body), which is gone

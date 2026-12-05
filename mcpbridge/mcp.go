@@ -1,6 +1,7 @@
 package mcpbridge
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -40,9 +41,27 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
+// textContent is one MCP content item. Text items always carry "text";
+// image items (held mode) carry data and mimeType instead.
 type textContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+func (c textContent) MarshalJSON() ([]byte, error) {
+	if c.Type == "image" {
+		return json.Marshal(struct {
+			Type     string `json:"type"`
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
+		}{c.Type, c.Data, c.MimeType})
+	}
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}{c.Type, c.Text})
 }
 
 type callResult struct {
@@ -50,7 +69,7 @@ type callResult struct {
 	IsError bool          `json:"isError,omitempty"`
 }
 
-func (r *Registry) serveMCP(w http.ResponseWriter, _ *http.Request, e *entry, body []byte) {
+func (r *Registry) serveMCP(w http.ResponseWriter, httpReq *http.Request, e *entry, body []byte) {
 	var req rpcRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"),
@@ -75,7 +94,13 @@ func (r *Registry) serveMCP(w http.ResponseWriter, _ *http.Request, e *entry, bo
 	case "tools/list":
 		resp.Result = map[string]any{"tools": e.listTools()}
 	case "tools/call":
-		res, rerr := r.callTool(e, req.Params)
+		var res callResult
+		var rerr *rpcError
+		if e.b.Held != nil {
+			res, rerr = callHeld(httpReq.Context(), e.b.Held, req.Params)
+		} else {
+			res, rerr = r.callTool(e, req.Params)
+		}
 		if rerr != nil {
 			resp.Error = rerr
 		} else {
@@ -108,6 +133,17 @@ func initializeResult(params json.RawMessage) map[string]any {
 }
 
 func (e *entry) listTools() []map[string]any {
+	if e.b.Held != nil {
+		out := make([]map[string]any, 0, len(e.b.Held.Tools))
+		for _, t := range e.b.Held.Tools {
+			schema := t.InputSchema
+			if len(schema) == 0 {
+				schema = map[string]any{"type": "object"}
+			}
+			out = append(out, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": schema})
+		}
+		return out
+	}
 	out := make([]map[string]any, 0, len(e.b.Tools))
 	for _, t := range e.b.Tools {
 		if t == nil {
@@ -154,6 +190,43 @@ func (r *Registry) callTool(e *entry, params json.RawMessage) (callResult, *rpcE
 	}
 	input := rawOrEmpty(p.Arguments)
 	return runTool(e, t, toolUseID, input), nil
+}
+
+// callHeld hands a tools/call to a held-mode binding and waits for its result.
+func callHeld(ctx context.Context, h *Held, params json.RawMessage) (callResult, *rpcError) {
+	var p struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+		Meta      map[string]any  `json:"_meta"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.Name == "" {
+		return callResult{}, &rpcError{Code: codeInvalidParams, Message: "invalid tools/call params"}
+	}
+	toolUseID, _ := p.Meta["claudecode/toolUseId"].(string)
+	known := false
+	for _, t := range h.Tools {
+		if t.Name == p.Name {
+			known = true
+			break
+		}
+	}
+	if !known || h.Call == nil {
+		return errorResult("unknown tool: " + p.Name), nil
+	}
+	res := h.Call(ctx, p.Name, json.RawMessage(rawOrEmpty(p.Arguments)), toolUseID)
+	out := callResult{IsError: res.IsError, Content: make([]textContent, 0, len(res.Content))}
+	for _, c := range res.Content {
+		if c.Type == "image" {
+			out.Content = append(out.Content, textContent{Type: "image", Data: c.Data, MimeType: c.MimeType})
+			continue
+		}
+		out.Content = append(out.Content, textContent{Type: "text", Text: c.Text})
+	}
+	if len(out.Content) == 0 {
+		// MCP clients expect at least one content item.
+		out.Content = []textContent{{Type: "text"}}
+	}
+	return out, nil
 }
 
 // runTool executes t, recovering panics as tool errors. Errors and panics go

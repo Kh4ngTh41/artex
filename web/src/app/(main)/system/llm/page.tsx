@@ -102,7 +102,8 @@ function cooldownText(secs: number) {
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  // claude-code falls back to the server's CLAUDE_CODE_OAUTH_TOKEN, so it is callable without a key too.
+  if (!p.api_key_hint && p.format !== "ollama" && p.format !== "claude-code") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -346,7 +347,8 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "claude-code"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
@@ -420,6 +422,8 @@ function ProfileSheet({
     clearCustomHeaders,
     retry,
   } = form;
+  // The Claude Code CLI reaches Anthropic itself: endpoint, proxy, HTTP headers and the output cap do not apply.
+  const isClaudeCode = format === "claude-code";
   const { items: models, open: modelsOpen, query: modelQuery } = state.models;
   const testing = state.requests.test.pending;
   const saving = state.requests.save.pending;
@@ -517,8 +521,9 @@ function ProfileSheet({
         name: name.trim(),
         format,
         model: model.trim(),
-        base_url: baseUrl.trim(),
-        proxy: proxy.trim(),
+        // claude-code: the CLI reaches Anthropic itself; endpoint, proxy and output cap do not apply.
+        base_url: isClaudeCode ? "" : baseUrl.trim(),
+        proxy: isClaudeCode ? "" : proxy.trim(),
         api_key: apiKey,
         rate_per_second: Number(rps) || 0,
         rate_per_minute: Number(rpm) || 0,
@@ -532,7 +537,7 @@ function ProfileSheet({
         priority: Number(priority) || 0,
         pool_exclude: poolExclude,
         streaming,
-        max_tokens: Math.max(0, Number(maxTokens) || 0),
+        max_tokens: isClaudeCode ? 0 : Math.max(0, Number(maxTokens) || 0),
         // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
         // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
         max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
@@ -560,7 +565,15 @@ function ProfileSheet({
   let keyPlaceholder = "sk-…";
   let keyLabel = "API Key";
   let basePlaceholder = "https://api.openai.com/v1";
-  if (format === "ollama") {
+  let modelPlaceholder = "claude-opus-4-8";
+  if (format === "ollama") modelPlaceholder = "llama3.2";
+  else if (isClaudeCode) modelPlaceholder = "claude-sonnet-5-5";
+  if (isClaudeCode) {
+    keyLabel = t("Claude Code token or API key (optional)");
+    keyPlaceholder = keyHint
+      ? t("Set ({hint}); leave empty to keep it", { hint: keyHint })
+      : t("optional — empty uses CLAUDE_CODE_OAUTH_TOKEN from the server");
+  } else if (format === "ollama") {
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
@@ -631,6 +644,7 @@ function ProfileSheet({
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="claude-code">{t("Claude Code (subscription)")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -642,7 +656,7 @@ function ProfileSheet({
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                placeholder={modelPlaceholder}
                 value={model}
                 onChange={(e) => setField({ model: e.target.value })}
               />
@@ -699,25 +713,27 @@ function ProfileSheet({
             </div>
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-base-url">
-              {format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}
-            </Label>
-            <Input
-              id="p-base-url"
-              className="font-mono"
-              placeholder={basePlaceholder}
-              value={baseUrl}
-              onChange={(e) => setField({ baseUrl: e.target.value })}
-            />
-            {compatPreset && (
-              <p className="text-muted-foreground text-xs">
-                End the base URL at <code className="font-mono">/v1</code> — the provider appends{" "}
-                <code className="font-mono">/chat/completions</code> itself. A full endpoint URL is accepted and
-                trimmed. Left empty, this profile uses OpenAI&apos;s public endpoint rather than your own.
-              </p>
-            )}
-          </div>
+          {!isClaudeCode && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-base-url">
+                {format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}
+              </Label>
+              <Input
+                id="p-base-url"
+                className="font-mono"
+                placeholder={basePlaceholder}
+                value={baseUrl}
+                onChange={(e) => setField({ baseUrl: e.target.value })}
+              />
+              {compatPreset && (
+                <p className="text-muted-foreground text-xs">
+                  End the base URL at <code className="font-mono">/v1</code> — the provider appends{" "}
+                  <code className="font-mono">/chat/completions</code> itself. A full endpoint URL is accepted and
+                  trimmed. Left empty, this profile uses OpenAI&apos;s public endpoint rather than your own.
+                </p>
+              )}
+            </div>
+          )}
 
           {format === "bedrock-gateway" && (
             <div className="grid gap-2">
@@ -747,57 +763,61 @@ function ProfileSheet({
             </div>
           )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
-            <Input
-              id="p-proxy"
-              className="font-mono"
-              placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
-              value={proxy}
-              onChange={(e) => setField({ proxy: e.target.value })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
-              )}
-            </p>
-          </div>
+          {!isClaudeCode && (
+            <>
+              <div className="grid gap-2">
+                <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
+                <Input
+                  id="p-proxy"
+                  className="font-mono"
+                  placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
+                  value={proxy}
+                  onChange={(e) => setField({ proxy: e.target.value })}
+                />
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
+                  )}
+                </p>
+              </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-session-header">{t("Custom session header (optional)")}</Label>
-            <Input
-              id="p-session-header"
-              className="font-mono"
-              placeholder={t("e.g. x-session-id (empty = not sent)")}
-              value={sessionHeaderKey}
-              onChange={(e) => setField({ sessionHeaderKey: e.target.value })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {rich(
-                t(
-                  "Once a header name is set, every request carries this HTTP header, with the value filled in automatically as the <b>current session's session id</b> (chat sessions like conv-12, workers like exp3-worker-i87). Meant for gateways that do prompt caching / sticky routing on a session-id header; stable across turns of one session, distinct across sessions. Leave empty to not send it.",
-                ),
-              )}
-            </p>
-          </div>
+              <div className="grid gap-2">
+                <Label htmlFor="p-session-header">{t("Custom session header (optional)")}</Label>
+                <Input
+                  id="p-session-header"
+                  className="font-mono"
+                  placeholder={t("e.g. x-session-id (empty = not sent)")}
+                  value={sessionHeaderKey}
+                  onChange={(e) => setField({ sessionHeaderKey: e.target.value })}
+                />
+                <p className="text-muted-foreground text-xs">
+                  {rich(
+                    t(
+                      "Once a header name is set, every request carries this HTTP header, with the value filled in automatically as the <b>current session's session id</b> (chat sessions like conv-12, workers like exp3-worker-i87). Meant for gateways that do prompt caching / sticky routing on a session-id header; stable across turns of one session, distinct across sessions. Leave empty to not send it.",
+                    ),
+                  )}
+                </p>
+              </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
-            <Input
-              id="p-user-agent"
-              className="font-mono"
-              placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
-              value={userAgent}
-              onChange={(e) => setField({ userAgent: e.target.value })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {rich(
-                t(
-                  "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
-                ),
-              )}
-            </p>
-          </div>
+              <div className="grid gap-2">
+                <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
+                <Input
+                  id="p-user-agent"
+                  className="font-mono"
+                  placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
+                  value={userAgent}
+                  onChange={(e) => setField({ userAgent: e.target.value })}
+                />
+                <p className="text-muted-foreground text-xs">
+                  {rich(
+                    t(
+                      "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
+                    ),
+                  )}
+                </p>
+              </div>
+            </>
+          )}
 
           <div className="grid gap-2">
             <Label htmlFor="p-api-key">{keyLabel}</Label>
@@ -815,6 +835,13 @@ function ProfileSheet({
               data-1p-ignore="true"
               data-lpignore="true"
             />
+            {isClaudeCode && (
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Paste the token from claude setup-token, or leave empty to use CLAUDE_CODE_OAUTH_TOKEN from the server environment. An Anthropic API key also works. Model and effort apply; the Claude Code CLI ignores the output cap, thinking switch and rate limits here.",
+                )}
+              </p>
+            )}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -923,51 +950,53 @@ function ProfileSheet({
             </div>
           </div>
 
-          <div className="grid gap-3 rounded-lg border p-3">
-            <div className="flex items-center justify-between gap-4">
-              <div className="grid gap-0.5">
-                <Label htmlFor="p-max-tokens" className="text-sm">
-                  {t("Output cap · max tokens")}
-                </Label>
-                <p className="text-muted-foreground text-xs">
-                  {t(
-                    'How many tokens a single reply may generate at most; sent with every request. 0 (default) = the field is not sent, leaving it to the server default. This is not the same thing as the "context window" above: that is the model\'s total capacity, used only locally to compute the compression threshold. Set it too low and a reasoning model gets truncated mid-thinking, unable to emit even a one-word answer.',
-                  )}
-                </p>
+          {!isClaudeCode && (
+            <div className="grid gap-3 rounded-lg border p-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="grid gap-0.5">
+                  <Label htmlFor="p-max-tokens" className="text-sm">
+                    {t("Output cap · max tokens")}
+                  </Label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      'How many tokens a single reply may generate at most; sent with every request. 0 (default) = the field is not sent, leaving it to the server default. This is not the same thing as the "context window" above: that is the model\'s total capacity, used only locally to compute the compression threshold. Set it too low and a reasoning model gets truncated mid-thinking, unable to emit even a one-word answer.',
+                    )}
+                  </p>
+                </div>
+                <Input
+                  id="p-max-tokens"
+                  type="number"
+                  min={0}
+                  className="w-28 shrink-0"
+                  value={maxTokens}
+                  onChange={(e) => setField({ maxTokens: e.target.value })}
+                  placeholder="0"
+                />
               </div>
-              <Input
-                id="p-max-tokens"
-                type="number"
-                min={0}
-                className="w-28 shrink-0"
-                value={maxTokens}
-                onChange={(e) => setField({ maxTokens: e.target.value })}
-                placeholder="0"
-              />
-            </div>
-            <div className="flex items-center justify-between gap-4 border-t pt-3">
-              <div className="grid gap-0.5">
-                <Label className="text-sm">{t("Cap field name")}</Label>
-                <p className="text-muted-foreground text-xs">{MAX_TOKENS_FIELD_HINTS[format]}</p>
+              <div className="flex items-center justify-between gap-4 border-t pt-3">
+                <div className="grid gap-0.5">
+                  <Label className="text-sm">{t("Cap field name")}</Label>
+                  <p className="text-muted-foreground text-xs">{MAX_TOKENS_FIELD_HINTS[format]}</p>
+                </div>
+                <Select
+                  value={format === "openai" ? maxTokensField : NONE}
+                  onValueChange={(v) => setField({ maxTokensField: v })}
+                  disabled={format !== "openai"}
+                >
+                  <SelectTrigger className="w-56 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {MAX_TOKENS_FIELDS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-              <Select
-                value={format === "openai" ? maxTokensField : NONE}
-                onValueChange={(v) => setField({ maxTokensField: v })}
-                disabled={format !== "openai"}
-              >
-                <SelectTrigger className="w-56 shrink-0">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {MAX_TOKENS_FIELDS.map((o) => (
-                    <SelectItem key={o.value} value={o.value}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
             </div>
-          </div>
+          )}
 
           <div className="grid gap-3 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-4">

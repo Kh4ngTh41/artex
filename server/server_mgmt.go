@@ -2186,6 +2186,12 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	p.APIKey = body.APIKey
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
+	if p.Format == string(agent.FormatClaudeCode) {
+		// The CLI reaches Anthropic itself: endpoint, proxy, headers and the
+		// output cap do not apply and are not stored.
+		p.BaseURL, p.Proxy, p.CustomHeaders, p.MaxTokens = "", "", "", 0
+		p.ClearCustomHeaders = true
+	}
 	// The list returns the proxy masked: resolve it before comparing the
 	// credential route so an unchanged masked proxy keeps stored secrets while
 	// a newly supplied proxy triggers re-entry.
@@ -2207,7 +2213,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
-			if strings.TrimSpace(p.APIKey) == "" {
+			// claude-code with a blank key on a changed route: the stored key
+			// is dropped (db.SaveProfile) and the server token is used.
+			if strings.TrimSpace(p.APIKey) == "" && p.Format != string(agent.FormatClaudeCode) {
 				if p.Format == "bedrock-gateway" {
 					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 					return
@@ -2799,6 +2807,12 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
+		return
+	}
+	if strings.TrimSpace(req.Provider) == string(agent.FormatClaudeCode) {
+		// The CLI has no model-list call; it accepts these aliases and any
+		// full model id.
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{"opus", "sonnet", "haiku"}})
 		return
 	}
 	var storedProfile *db.LLMProfile

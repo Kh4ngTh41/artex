@@ -6,6 +6,7 @@ import { CheckIcon, CopyIcon, FileTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
+import { DocxReportPanel } from "@/components/reports/docx-report-panel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { t } from "@/i18n";
@@ -72,20 +73,23 @@ export function ReportTab({ taskId }: { taskId: string }) {
   }
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between">
-        <CardTitle className="flex items-center gap-2 text-sm">
-          <FileTextIcon className="size-4" /> {t("Penetration test report (Markdown)")}
-        </CardTitle>
-        <div className="flex gap-2">
-          {report && (
-            <Button size="sm" variant="outline" onClick={copy}>
-              {copied ? <CheckIcon /> : <CopyIcon />} {t("Copy")}
-            </Button>
-          )}
-        </div>
-      </CardHeader>
-      <CardContent>{content}</CardContent>
-    </Card>
+    <div className="flex flex-col gap-4">
+      <DocxReportPanel taskId={taskId} />
+      <Card>
+        <CardHeader className="flex-row items-center justify-between">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <FileTextIcon className="size-4" /> {t("Penetration test report (Markdown)")}
+          </CardTitle>
+          <div className="flex gap-2">
+            {report && (
+              <Button size="sm" variant="outline" onClick={copy}>
+                {copied ? <CheckIcon /> : <CopyIcon />} {t("Copy")}
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>{content}</CardContent>
+      </Card>
+    </div>
   );
 }

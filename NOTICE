@@ -1,0 +1,9 @@
+ARTEX
+Licensed under the GNU Affero General Public License v3.0 (see LICENSE).
+
+This fork includes code ported from AntiFox
+(https://github.com/AntiFox-AI/antifox), itself a fork of ARTEX, also licensed
+under AGPL-3.0: report templates and docx report rendering, project document
+upload, RBAC and self-update, MCP call statistics, and several testing skills.
+Ported files carry a "Ported from AntiFox (AGPL-3.0), <path>" header.
+See docs/antifox-port.md.

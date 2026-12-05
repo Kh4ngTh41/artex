@@ -29,8 +29,8 @@ const (
 	// MaxTextBytes caps the extracted text kept for one document; longer text
 	// is cut at a rune boundary and the result is marked Truncated.
 	MaxTextBytes = 256 << 10
-	// maxInflateBytes caps the decompressed bytes read from one docx part or
-	// one PDF stream (zip bomb / Flate bomb guard).
+	// maxInflateBytes caps the decompressed bytes read from the docx body, and
+	// from all the streams of one PDF together (zip bomb / Flate bomb guard).
 	maxInflateBytes = 32 << 20
 	// maxPDFStreams caps how many PDF streams are inflated.
 	maxPDFStreams = 4096
@@ -206,6 +206,7 @@ func docxText(r io.Reader) (string, error) {
 	inText := false
 	cellOpen := false
 	pendingSpace := false // paragraph break inside a table cell, written lazily
+	inTabStops := 0       // inside w:tabs (tab-stop definitions, not tab characters)
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -222,8 +223,12 @@ func docxText(r io.Reader) (string, error) {
 			switch el.Name.Local {
 			case "t":
 				inText = true
+			case "tabs":
+				inTabStops++
 			case "tab":
-				b.WriteByte('\t')
+				if inTabStops == 0 {
+					b.WriteByte('\t')
+				}
 			case "br", "cr":
 				b.WriteByte('\n')
 			case "tc":
@@ -239,6 +244,10 @@ func docxText(r io.Reader) (string, error) {
 			switch el.Name.Local {
 			case "t":
 				inText = false
+			case "tabs":
+				if inTabStops > 0 {
+					inTabStops--
+				}
 			case "p":
 				if !cellOpen {
 					b.WriteByte('\n')

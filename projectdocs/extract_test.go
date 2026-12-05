@@ -81,13 +81,16 @@ func makeDOCX(t *testing.T, body string) []byte {
 }
 
 func TestExtractDOCX(t *testing.T) {
-	raw := makeDOCX(t, `<w:p><w:r><w:t>Authorization letter</w:t></w:r></w:p>`+
+	raw := makeDOCX(t, `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Authorization letter</w:t></w:r></w:p>`+
 		`<w:p><w:r><w:t xml:space="preserve">Target: </w:t></w:r><w:r><w:t>app.example.com</w:t></w:r><w:r><w:tab/><w:t>until 2027</w:t></w:r></w:p>`+
 		`<w:tbl><w:tr><w:tc><w:p><w:r><w:t>host</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>allowed</w:t></w:r></w:p></w:tc></w:tr>`+
 		`<w:tr><w:tc><w:p><w:r><w:t>10.0.0.0/24</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>yes</w:t></w:r></w:p></w:tc></w:tr></w:tbl>`)
 	res, err := Extract("Letter.DOCX", raw)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasPrefix(res.Text, "Authorization letter") {
+		t.Fatalf("a tab-stop definition must not become a tab: %q", res.Text[:30])
 	}
 	for _, want := range []string{"Authorization letter\n", "Target: app.example.com\tuntil 2027", "host | allowed", "10.0.0.0/24 | yes"} {
 		if !strings.Contains(res.Text, want) {

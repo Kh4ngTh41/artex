@@ -38,6 +38,7 @@ func extractPDF(raw []byte) (string, string, error) {
 	}
 	var out strings.Builder
 	streams := 0
+	inflated := 0 // decompressed bytes so far, bounded by maxInflateBytes overall
 	rest := raw
 	for streams < maxPDFStreams {
 		i := bytes.Index(rest, []byte("stream"))
@@ -73,11 +74,15 @@ func extractPDF(raw []byte) (string, string, error) {
 			if hasOtherFilter(dict) {
 				continue
 			}
-			inflated, err := inflate(data)
-			if err != nil && len(inflated) == 0 {
+			if inflated >= maxInflateBytes {
 				continue
 			}
-			data = inflated
+			dec, err := inflate(data, maxInflateBytes-inflated)
+			inflated += len(dec)
+			if err != nil && len(dec) == 0 {
+				continue
+			}
+			data = dec
 		case bytes.Contains(dict, []byte("/Filter")):
 			continue // a filter this extractor does not decode
 		}
@@ -117,14 +122,14 @@ func hasOtherFilter(dict []byte) bool {
 	return false
 }
 
-func inflate(data []byte) ([]byte, error) {
+func inflate(data []byte, limit int) ([]byte, error) {
 	zr, err := zlib.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	defer zr.Close()
 	// A truncated or damaged stream still yields what was decoded before the error.
-	return io.ReadAll(io.LimitReader(zr, maxInflateBytes))
+	return io.ReadAll(io.LimitReader(zr, int64(limit)))
 }
 
 // contentText runs a minimal tokenizer over a content stream and returns the

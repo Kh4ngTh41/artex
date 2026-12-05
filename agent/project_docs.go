@@ -60,7 +60,7 @@ func projectDocsDigest(docs []db.ProjectDoc) string {
 		var entry strings.Builder
 		fmt.Fprintf(&entry, "=== document id=%d kind=%s name=%q (%d chars) ===\n", d.ID, d.Kind, d.Name, d.Chars)
 		if d.Kind == db.ProjectDocKindCredentials {
-			fmt.Fprintf(&entry, "(credentials: content withheld from this prompt; call read_project_doc with id=%d when you need them)\n", d.ID)
+			fmt.Fprintf(&entry, "(credentials: content withheld from this prompt; a worker that needs them calls read_project_doc with id=%d)\n", d.ID)
 		} else {
 			text := strings.TrimSpace(d.Content)
 			cut := projectdocs.TruncateUTF8(text, projectDocsPerDocBudget)

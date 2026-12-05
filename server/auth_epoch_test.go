@@ -168,8 +168,18 @@ func TestUnreadableDatabaseRejectsSessions(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-1","new_password":"correct-horse-2"}`))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	s.authChangePassword(w, req)
-	if w.Code != 401 {
-		t.Fatalf("change while unreadable: status=%d want 401 body=%s", w.Code, w.Body.String())
+	// 503, not 401: an outage must not sign the console out.
+	if w.Code != 503 {
+		t.Fatalf("change while unreadable: status=%d want 503 body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/tasks", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	s.requireAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("an unreadable session reached the handler")
+	})).ServeHTTP(w, req)
+	if w.Code != 503 {
+		t.Fatalf("API request while unreadable: status=%d want 503 body=%s", w.Code, w.Body.String())
 	}
 	if w := loginAs(s, s.authUser, "correct-horse-1"); w.Code != 503 {
 		t.Fatalf("login while unreadable: status=%d want 503 body=%s", w.Code, w.Body.String())

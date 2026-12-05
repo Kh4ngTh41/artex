@@ -147,45 +147,60 @@ func (s *Server) resolveAccess(pg *db.DB, userID int64) (*db.Access, error) {
 // version matches the user's (verifyJWT's rule: version 0 accepts any).
 // A failed database read rejects the token.
 func (s *Server) sessionPrincipal(token string) (*principal, bool) {
+	p, ok, _ := s.resolveSession(token)
+	return p, ok
+}
+
+// resolveSession is sessionPrincipal with the reason for a refusal: err is
+// set when the account could not be read (the database is unavailable), so
+// the caller can answer 503 rather than 401 and the console keeps the
+// session. Either way the session is not accepted.
+func (s *Server) resolveSession(token string) (*principal, bool, error) {
 	if token == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	claims, ok := parseSessionJWT(token, s.jwtKey)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	pg := s.pgDB()
 	if pg == nil {
 		// No database (unit tests only: the server refuses to start without
 		// one). Only a legacy token, for the built-in admin, is accepted.
 		if claims.UID != 0 || claims.Subject != legacySubject {
-			return nil, false
+			return nil, false, nil
 		}
-		return &principal{Username: s.adminUsername(), Admin: true}, true
+		return &principal{Username: s.adminUsername(), Admin: true}, true, nil
 	}
 	uid := claims.UID
 	if uid == 0 {
 		if claims.Subject != legacySubject {
-			return nil, false
+			return nil, false, nil
 		}
 		id, err := s.builtinAdminID(pg)
-		if err != nil || id == 0 {
-			return nil, false
+		if err != nil {
+			return nil, false, err
+		}
+		if id == 0 {
+			return nil, false, nil
 		}
 		uid = id
 	}
 	acc, err := s.resolveAccess(pg, uid)
-	if err != nil || acc == nil {
-		return nil, false
+	if err != nil {
+		return nil, false, err
+	}
+	if acc == nil {
+		return nil, false, nil
 	}
 	u := acc.User
 	if u.DisabledAt != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	if u.TokenVersion > 0 && claims.Pwd != u.TokenVersion {
-		return nil, false
+		return nil, false, nil
 	}
-	return &principal{UserID: u.ID, Username: u.Username, Admin: acc.Admin, MustChange: u.MustChangePassword, access: acc}, true
+	return &principal{UserID: u.ID, Username: u.Username, Admin: acc.Admin, MustChange: u.MustChangePassword, access: acc}, true, nil
 }
 
 // authorize decides a request on an authenticated route for p. It returns

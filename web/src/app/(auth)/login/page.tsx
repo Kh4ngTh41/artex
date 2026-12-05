@@ -23,7 +23,7 @@ export default function LoginPage() {
   const [state, dispatch] = useReducer(loginPageReducer, initialLoginPageState);
   const { username, password, newPassword, confirmPassword, agreed } = state.form;
   const { open: termsOpen, readToEnd } = state.terms;
-  const { checking, submitting: loading, error, mustChange } = state.status;
+  const { checking, submitting: loading, error, mustChange, askCurrent } = state.status;
   const termsBodyRef = useRef<HTMLDivElement>(null);
 
   // Scroll to the bottom of the terms (including when everything fits without scrolling) to unlock "Agree".
@@ -53,7 +53,8 @@ export default function LoginPage() {
       rbacApi
         .me()
         .then((me) => {
-          if (me.must_change_password) dispatch({ type: "mustChangePassword" });
+          if (me.must_change_password)
+            dispatch({ type: "mustChangePassword", username: me.username, askCurrent: true });
           else window.location.replace("/function/tasks");
         })
         .catch(() => window.location.replace("/function/tasks"));
@@ -162,7 +163,7 @@ export default function LoginPage() {
               <p className="text-sm text-muted-foreground">
                 {t("Your administrator requires a new password before you continue.")}
               </p>
-              {!password && (
+              {askCurrent && (
                 <div className="space-y-1.5">
                   <Label htmlFor="current-password">{t("Current password")}</Label>
                   <Input

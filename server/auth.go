@@ -358,7 +358,14 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			writeErr(w, 401, "Unauthorized")
 			return
 		}
-		if !s.sessionOK(tok) {
+		_, ok, err := s.resolveSession(tok)
+		if err != nil {
+			// The account could not be read: not a rejected session, so not a
+			// 401, which would sign the console out on a database outage.
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if !ok {
 			writeErr(w, 401, "token is invalid or expired")
 			return
 		}
@@ -529,7 +536,11 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	p, ok := s.sessionPrincipal(extractToken(r))
+	p, ok, err := s.resolveSession(extractToken(r))
+	if err != nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
 	if !ok {
 		writeErr(w, 401, "Unauthorized")
 		return
@@ -557,7 +568,6 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var u *db.User
-	var err error
 	if p.UserID != 0 {
 		u, err = pg.GetUserByID(p.UserID)
 	} else {

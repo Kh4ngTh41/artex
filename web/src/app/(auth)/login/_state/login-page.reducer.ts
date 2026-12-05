@@ -19,6 +19,9 @@ export type LoginStatus = {
   submitting: boolean;
   error: string;
   mustChange: boolean;
+  // The change form was reached from a stored session (page reload), so the
+  // current password has not been typed on this page yet.
+  askCurrent: boolean;
 };
 
 export type LoginPageState = {
@@ -37,12 +40,12 @@ export type LoginPageAction =
   | { type: "submitStarted" }
   | { type: "submitFailed"; error: string }
   | { type: "submitFinished" }
-  | { type: "mustChangePassword" };
+  | { type: "mustChangePassword"; username?: string; askCurrent?: boolean };
 
 export const initialLoginPageState: LoginPageState = {
   form: { username: "ARTEX", password: "", newPassword: "", confirmPassword: "", agreed: false },
   terms: { open: false, readToEnd: false },
-  status: { checking: true, submitting: false, error: "", mustChange: false },
+  status: { checking: true, submitting: false, error: "", mustChange: false, askCurrent: false },
 };
 
 function withStatus(state: LoginPageState, patch: Partial<LoginStatus>): LoginPageState {
@@ -67,7 +70,14 @@ export function loginPageReducer(state: LoginPageState, action: LoginPageAction)
       return withStatus(state, { submitting: true, error: "" });
     case "submitFinished":
       return withStatus(state, { submitting: false });
-    case "mustChangePassword":
-      return withStatus(state, { mustChange: true, checking: false, error: "" });
+    case "mustChangePassword": {
+      const next = withStatus(state, {
+        mustChange: true,
+        askCurrent: action.askCurrent ?? false,
+        checking: false,
+        error: "",
+      });
+      return action.username ? setSlice(next, "form", mergePatch(next.form, { username: action.username })) : next;
+    }
   }
 }

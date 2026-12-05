@@ -46,7 +46,11 @@ func (s *Server) requirePerm(mux *apiMux) http.Handler {
 			switch p := mux.perms[pattern]; p {
 			case perm.Public:
 			case perm.Authenticated:
-				pr, ok := s.sessionPrincipal(extractToken(r))
+				pr, ok, err := s.resolveSession(extractToken(r))
+				if err != nil {
+					writeErr(w, 503, errDataSourceUnavailable)
+					return
+				}
 				if !ok {
 					writeErr(w, 401, "Unauthorized")
 					return

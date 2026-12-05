@@ -26,15 +26,32 @@ export function UpdateCard() {
   const [hidden, setHidden] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [restarting, setRestarting] = React.useState(false);
+  // While restarting: the version that was running and whether the server
+  // has been seen down. The restart is over once it answers again after
+  // being down, reports another version, or reports a failed download.
+  const restart = React.useRef<{ from: string; wentDown: boolean } | null>(null);
 
   const refresh = React.useCallback(() => {
     updateApi
       .status()
-      .then(setStatus)
+      .then((st) => {
+        setStatus(st);
+        const r = restart.current;
+        if (r && (r.wentDown || st.current_version !== r.from || st.error)) {
+          restart.current = null;
+          setRestarting(false);
+        }
+      })
       .catch((err) => {
         if (err instanceof ForbiddenError) setHidden(true);
+        else if (restart.current) restart.current.wentDown = true;
       });
   }, []);
+
+  const beginRestart = React.useCallback(() => {
+    restart.current = { from: status?.current_version ?? "", wentDown: false };
+    setRestarting(true);
+  }, [status?.current_version]);
 
   React.useEffect(refresh, [refresh]);
 
@@ -68,7 +85,7 @@ export function UpdateCard() {
       return;
     run(async () => {
       await updateApi.apply();
-      setRestarting(true);
+      beginRestart();
     });
   }
 
@@ -76,7 +93,7 @@ export function UpdateCard() {
     if (!window.confirm(t("Go back to the previous version and restart ARTEX now?"))) return;
     run(async () => {
       await updateApi.rollback();
-      setRestarting(true);
+      beginRestart();
     }, t("Rolling back, ARTEX restarts shortly"));
   }
 

@@ -18,6 +18,14 @@ FORMAT="$(ask 'Format: claude-code (subscription) or anthropic (API key)' 'claud
 case "$FORMAT" in
   claude-code)
     read -rsp "Claude Code token from 'claude setup-token' (empty = CLAUDE_CODE_OAUTH_TOKEN of the server): " KEY; echo
+    KEY="$(printf %s "$KEY" | tr -d '[:space:]')"
+    # A terminal-wrapped token pasted here arrives cut at the line break, and its
+    # second half lands in the next prompt. Refuse a short token outright.
+    if [ -n "$KEY" ] && [ "${#KEY}" -lt 100 ]; then
+      echo "token is only ${#KEY} characters (a full one is over 100): it was probably cut at a line break." >&2
+      echo "Join it into one line first, or leave this empty to use CLAUDE_CODE_OAUTH_TOKEN from .env." >&2
+      exit 1
+    fi
     BASE="" ;;
   anthropic)
     read -rsp "Anthropic API key (sk-ant-...): " KEY; echo

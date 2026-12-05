@@ -2818,5 +2818,10 @@
   "Advisor model": "Modelo conselheiro",
   "None (no advisor)": "Nenhum (sem conselheiro)",
   "advisor: {name}": "conselheiro: {name}",
-  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Um modelo mais forte que o agente consulta antes de passos grandes, quando trava e antes de concluir. Cada consulta custa tokens extras. Para o worker Claude Code, o conselheiro precisa ser um perfil Anthropic pelo menos tão capaz quanto o modelo principal."
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Um modelo mais forte que o agente consulta antes de passos grandes, quando trava e antes de concluir. Cada consulta custa tokens extras. Para o worker Claude Code, o conselheiro precisa ser um perfil Anthropic pelo menos tão capaz quanto o modelo principal.",
+  "Usage": "Uso",
+  "{count} calls · last call {time}": "{count} chamadas · última chamada {time}",
+  "No calls recorded yet": "Nenhuma chamada registrada ainda",
+  "Calls per tool": "Chamadas por ferramenta",
+  "Calls per agent": "Chamadas por agente"
 }

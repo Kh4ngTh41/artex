@@ -31,7 +31,7 @@ export const emptyForm: FormState = {
   timeoutSeconds: "",
 };
 
-export type MCPEditorTab = "config" | "tools";
+export type MCPEditorTab = "config" | "tools" | "usage";
 
 export type ServerEditor = {
   open: boolean;

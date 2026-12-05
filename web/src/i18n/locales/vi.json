@@ -2818,5 +2818,10 @@
   "Advisor model": "Model cố vấn",
   "None (no advisor)": "Không (không dùng cố vấn)",
   "advisor: {name}": "cố vấn: {name}",
-  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Model mạnh hơn mà agent hỏi ý kiến trước các bước lớn, khi bị kẹt và trước khi kết thúc. Mỗi lần hỏi tốn thêm token. Với Claude Code worker, cố vấn phải là profile Anthropic có năng lực ít nhất bằng model chính."
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Model mạnh hơn mà agent hỏi ý kiến trước các bước lớn, khi bị kẹt và trước khi kết thúc. Mỗi lần hỏi tốn thêm token. Với Claude Code worker, cố vấn phải là profile Anthropic có năng lực ít nhất bằng model chính.",
+  "Usage": "Mức sử dụng",
+  "{count} calls · last call {time}": "{count} lượt gọi · lần gọi cuối {time}",
+  "No calls recorded yet": "Chưa ghi nhận lượt gọi nào",
+  "Calls per tool": "Lượt gọi theo công cụ",
+  "Calls per agent": "Lượt gọi theo agent"
 }

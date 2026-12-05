@@ -17,7 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { MCPServer } from "@/lib/types";
+import type { MCPServer, MCPStat } from "@/lib/types";
 
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
@@ -30,7 +30,13 @@ export default function MCPPage() {
   const { items: tools, loading: toolsLoading } = state.tools;
   const refreshing = state.requests.refresh.pending;
 
+  const [stats, setStats] = React.useState<Record<string, MCPStat>>({});
+
   const load = React.useCallback(() => {
+    api
+      .mcpStats()
+      .then((list) => setStats(Object.fromEntries(list.map((st) => [st.server_name, st]))))
+      .catch((error) => console.error("Failed to load MCP usage stats:", error));
     api
       .agents()
       .then((agents) => dispatch({ type: "agentsLoaded", agents }))
@@ -317,6 +323,39 @@ export default function MCPPage() {
     );
   }
 
+  function renderUsage(serverName: string) {
+    const st = stats[serverName];
+    const rows = (counts: Record<string, number>) => Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    const section = (title: string, counts: Record<string, number>) => (
+      <div className="grid gap-1">
+        <span className="text-muted-foreground text-xs">{title}</span>
+        <div className="flex flex-col divide-y">
+          {rows(counts).map(([name, n]) => (
+            <div key={name} className="flex items-center justify-between py-1.5 text-sm">
+              <code className="font-mono">{name}</code>
+              <span className="text-muted-foreground tabular-nums">{n.toLocaleString(intlLocale)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+    if (!st || st.calls === 0) {
+      return <p className="text-muted-foreground py-4 text-sm">{t("No calls recorded yet")}</p>;
+    }
+    return (
+      <div className="flex flex-col gap-4 py-4">
+        <p className="text-muted-foreground text-sm">
+          {t("{count} calls · last call {time}", {
+            count: st.calls.toLocaleString(intlLocale),
+            time: st.last_at ? new Date(st.last_at).toLocaleString(intlLocale) : "",
+          })}
+        </p>
+        {section(t("Calls per tool"), st.by_tool)}
+        {Object.keys(st.by_agent).length > 0 && section(t("Calls per agent"), st.by_agent)}
+      </div>
+    );
+  }
+
   function renderTools() {
     return (
       <div className="flex flex-col gap-3 py-4">
@@ -414,6 +453,16 @@ export default function MCPPage() {
                   ? t("{count} tools", { count: s.tools.length })
                   : t("No tools discovered yet")}
               </p>
+              <p className="text-muted-foreground text-xs">
+                {stats[s.name]?.calls
+                  ? t("{count} calls · last call {time}", {
+                      count: stats[s.name].calls.toLocaleString(intlLocale),
+                      time: stats[s.name].last_at
+                        ? new Date(stats[s.name].last_at as string).toLocaleString(intlLocale)
+                        : "",
+                    })
+                  : t("No calls recorded yet")}
+              </p>
               <div className="grid gap-2" data-card-click-ignore>
                 <span className="text-muted-foreground text-xs">{t("Visibility (granted per agent)")}</span>
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -452,6 +501,7 @@ export default function MCPPage() {
                 <TabsTrigger value="tools">
                   {tools.length ? t("Tools ({count})", { count: tools.length }) : t("Tools")}
                 </TabsTrigger>
+                <TabsTrigger value="usage">{t("Usage")}</TabsTrigger>
               </TabsList>
               <TabsContent value="config" className="min-h-0 flex-1 overflow-y-auto">
                 {renderForm()}
@@ -463,6 +513,9 @@ export default function MCPPage() {
               </TabsContent>
               <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto">
                 {renderTools()}
+              </TabsContent>
+              <TabsContent value="usage" className="min-h-0 flex-1 overflow-y-auto">
+                {renderUsage(editing.name)}
               </TabsContent>
             </Tabs>
           ) : (

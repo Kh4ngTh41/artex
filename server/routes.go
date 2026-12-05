@@ -35,7 +35,9 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 //   - perm.Authenticated: 401 without a valid session. requireAuth exempts
 //     paths by prefix (/api/auth/...), and a wildcard pattern such as
 //     "GET /api/{kind}/items" also matches /api/auth/items; this check keeps
-//     such a route behind a session.
+//     such a route behind a session. Then the user's roles are checked
+//     against the route's resource and action (authorize, rbac_routes.go):
+//     403 when they lack it. The principal goes into the request context.
 //
 // Requests that match no pattern (404, 405) go to the mux unchanged.
 func (s *Server) requirePerm(mux *apiMux) http.Handler {
@@ -44,10 +46,16 @@ func (s *Server) requirePerm(mux *apiMux) http.Handler {
 			switch p := mux.perms[pattern]; p {
 			case perm.Public:
 			case perm.Authenticated:
-				if !s.sessionOK(extractToken(r)) {
+				pr, ok := s.sessionPrincipal(extractToken(r))
+				if !ok {
 					writeErr(w, 401, "Unauthorized")
 					return
 				}
+				if code, msg := authorize(pr, pattern); code != 0 {
+					writeErr(w, code, msg)
+					return
+				}
+				r = withPrincipal(r, pr)
 			default:
 				writeErr(w, 403, "Forbidden")
 				return

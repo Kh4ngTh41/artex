@@ -222,6 +222,9 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}
+		if err := d.EnsureRBAC(); err != nil {
+			return fmt.Errorf("seed roles: %w", err)
+		}
 		return nil
 	})
 	if err != nil {

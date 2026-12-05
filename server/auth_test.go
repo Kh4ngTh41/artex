@@ -2,12 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -250,15 +252,24 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
+	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef"), authUser: fmt.Sprintf("test-admin-%d", time.Now().UnixNano())}
 	clearPassword := func() {
-		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, authPassKey, authPwdVersionKey); err != nil {
+		if _, err := m.pg.Exec(`DELETE FROM users WHERE username=$1`, s.authUser); err != nil {
 			t.Fatal(err)
 		}
 	}
-	clearPassword()
 	defer clearPassword()
+	storedHash := func() string {
+		u, err := m.pg.GetUserByUsername(s.authUser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u == nil {
+			return ""
+		}
+		return u.PasswordHash
+	}
 
-	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	s.initSetupToken()
 	setupToken := s.setupToken
 	if setupToken == "" {
@@ -279,16 +290,16 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 			t.Fatalf("%s setup token: status=%d want 403 without a token; body=%s", name, w.Code, w.Body.String())
 		}
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash != "" {
-		t.Fatalf("a rejected request changed the password state: hash set=%v err=%v", hash != "", err)
+	if hash := storedHash(); hash != "" {
+		t.Fatal("a rejected request changed the password state")
 	}
 
 	ok := `{"password":"correct horse battery","setup_token":"` + setupToken + `"}`
 	if w := post(ok); w.Code != 200 || !strings.Contains(w.Body.String(), `"token"`) {
 		t.Fatalf("right setup token: status=%d want 200 with a token; body=%s", w.Code, w.Body.String())
 	}
-	if hash, _, err := m.pg.GetSetting(authPassKey); err != nil || hash == "" {
-		t.Fatalf("password not stored: err=%v", err)
+	if hash := storedHash(); hash == "" {
+		t.Fatal("password not stored")
 	}
 
 	// The token is spent: even with the password row removed, it is refused.

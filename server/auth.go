@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -23,14 +24,13 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
 )
 
 const (
-	jwtKeyFilename    = "jwt.key"
-	authPassKey       = "auth.password_hash"
-	authPwdVersionKey = "auth.password_version"
-	jwtTTL            = 7 * 24 * time.Hour
-	keyChars          = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	jwtKeyFilename = "jwt.key"
+	jwtTTL         = 7 * 24 * time.Hour
+	keyChars       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 	// The lower bound matches the setup page's frontend validation — validation that
 	// lives only in the frontend is as good as none: hitting the API directly bypasses
@@ -47,14 +47,6 @@ const (
 // These handlers must never mistake a failed read for "not set": authInit once let an
 // unauthenticated request through on a database error, overwriting the admin password.
 const errDataSourceUnavailable = "Data source temporarily unavailable, please retry later"
-
-// pwdState values. The zero value is unread, which still accepts a valid token
-// at version 0. unreadable means a startup read failed and every token is rejected.
-const (
-	pwdUnread int32 = iota
-	pwdReady
-	pwdUnreadable
-)
 
 // validatePassword returns an empty string when passing, otherwise a reason ready to show the user.
 func validatePassword(pw string) string {
@@ -183,27 +175,39 @@ const (
 	jwtAudience = "artex-api"
 )
 
-// sessionClaims carries the password version the token was signed under.
-// Two changes in the same second get different versions, so a cutoff based on
-// the issued-at second cannot leave the older token valid.
+// sessionClaims carries the user id and the password version the token was
+// signed under (users.token_version). Two changes in the same second get
+// different versions, so a cutoff based on the issued-at second cannot leave
+// the older token valid. Tokens from before user accounts have no uid and
+// subject "ARTEX"; they resolve to the built-in account (sessionPrincipal).
 type sessionClaims struct {
 	Pwd int64 `json:"pwd"`
+	UID int64 `json:"uid,omitempty"`
 	jwt.RegisteredClaims
 }
 
-// signJWT issues a 7-day HS256 token for user ARTEX at password version 0.
+// signJWT issues a 7-day HS256 legacy-form token (subject ARTEX, no uid) at
+// password version 0.
 func signJWT(key []byte) (string, error) {
 	return signJWTVersion(key, 0)
 }
 
-// signJWTVersion issues a 7-day HS256 token bound to a password version.
+// signJWTVersion issues a 7-day HS256 legacy-form token bound to a password
+// version. Login issues signUserJWT tokens; this form stays accepted.
 func signJWTVersion(key []byte, version int64) (string, error) {
+	return signUserJWT(key, 0, legacySubject, version)
+}
+
+// signUserJWT issues a 7-day HS256 session token for a user: subject is the
+// username (what approvals record), uid the users id, pwd its token version.
+func signUserJWT(key []byte, uid int64, username string, version int64) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
 		Pwd: version,
+		UID: uid,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Audience:  jwt.ClaimStrings{jwtAudience},
-			Subject:   "ARTEX",
+			Subject:   username,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
@@ -245,34 +249,11 @@ func verifyJWT(tokenStr string, key []byte, version int64) bool {
 	return true
 }
 
-// sessionOK reports whether token is still a session for the password version
-// this process has loaded. A failed version read rejects every token until
-// login reads the counter again.
+// sessionOK reports whether token is a valid session of an enabled user at
+// that user's current password version (sessionPrincipal).
 func (s *Server) sessionOK(token string) bool {
-	if s.pwdState.Load() == pwdUnreadable {
-		return false
-	}
-	return verifyJWT(token, s.jwtKey, s.pwdVersion.Load())
-}
-
-func (s *Server) passwordHashKey() string {
-	if s.authHashKey != "" {
-		return s.authHashKey
-	}
-	return authPassKey
-}
-
-func (s *Server) passwordVersionKey() string {
-	if s.authVersionKey != "" {
-		return s.authVersionKey
-	}
-	return authPwdVersionKey
-}
-
-// applyPasswordVersion records a version that was just committed.
-func (s *Server) applyPasswordVersion(n int64) {
-	s.pwdVersion.Store(n)
-	s.pwdState.Store(pwdReady)
+	_, ok := s.sessionPrincipal(token)
+	return ok
 }
 
 // jwtSubject returns the subject of tokenStr when it is a valid, non-expired
@@ -285,14 +266,14 @@ func jwtSubject(tokenStr string, key []byte) string {
 	return claims.Subject
 }
 
-// approver is who a human decision is recorded for: the subject of the
-// request's session token.
+// approver is who a human decision is recorded for: the username of the
+// request's session ("ARTEX" for the built-in account, as before).
 func (s *Server) approver(r *http.Request) string {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
+	p, ok := s.sessionPrincipal(extractToken(r))
+	if !ok {
 		return ""
 	}
-	return jwtSubject(tok, s.jwtKey)
+	return p.Username
 }
 
 // extractToken reads the JWT from Authorization: Bearer only. URLs must never
@@ -385,7 +366,8 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 	})
 }
 
-// GET /api/auth/status — reports whether the admin password has been initialised.
+// GET /api/auth/status — reports whether the admin password has been initialised:
+// whether the built-in account (adminUsername) has a password on its users row.
 // A read failure must answer 503, not initialized:false: on initialized:false the
 // frontend ships the user to /setup to set a password (login/page.tsx); wrapping a
 // database outage in a 200 pushes the user toward overwriting the existing password.
@@ -394,34 +376,33 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	hash, _, err := pg.GetSetting(s.passwordHashKey())
+	u, err := pg.GetUserByUsername(s.adminUsername())
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"initialized": hash != ""})
+	writeJSON(w, 200, map[string]any{"initialized": u != nil && u.PasswordHash != ""})
 }
 
 // setupTokenOut is where the setup token is printed: the stderr of the process.
 // It is a variable so that tests can capture it.
 var setupTokenOut io.Writer = os.Stderr
 
-// initSetupToken generates the one-time setup token when no admin password is set
-// and prints it on the server console. Without it, anyone who can reach the port
-// before the operator could claim the instance through POST /api/auth/init.
-// The token goes to stderr directly, not through the standard logger: the log
-// sink keeps every line for /api/logs and persists it.
+// initSetupToken generates the one-time setup token when the built-in account
+// has no password and prints it on the server console. Without it, anyone who
+// can reach the port before the operator could claim the instance through POST
+// /api/auth/init. The token goes to stderr directly, not through the standard
+// logger: the log sink keeps every line for /api/logs and persists it.
 func (s *Server) initSetupToken() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	var hash string
+	var u *db.User
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
-		var ok bool
-		hash, ok, err = s.m.pg.GetSetting(s.passwordHashKey())
+		u, err = s.m.pg.GetUserByUsername(s.adminUsername())
 		if err == nil {
-			if ok && hash != "" {
+			if u != nil && u.PasswordHash != "" {
 				return
 			}
 			break
@@ -447,46 +428,6 @@ func (s *Server) initSetupToken() {
 	log.Printf("[auth] no admin password is set. The setup token for the /setup page was printed on the server console (stderr); it is not kept in this log")
 }
 
-// loadPasswordVersion reads auth.password_version. A missing key leaves the
-// version at zero, which accepts every valid token. A read that still fails
-// after three tries rejects every token. Login calls this again when the
-// state is unreadable, and stays closed if that read fails too.
-func (s *Server) loadPasswordVersion() {
-	if s.m == nil || s.m.pg == nil {
-		return
-	}
-	var raw string
-	var ok bool
-	var err error
-	for attempt := 1; attempt <= 3; attempt++ {
-		raw, ok, err = s.m.pg.GetSetting(s.passwordVersionKey())
-		if err == nil {
-			break
-		}
-		log.Printf("[auth] password version attempt %d/3: %v", attempt, err)
-		if attempt < 3 {
-			time.Sleep(time.Duration(attempt) * 100 * time.Millisecond)
-		}
-	}
-	if err != nil {
-		log.Printf("[auth] password version unreadable; rejecting sessions until login can read it: %v", err)
-		s.pwdState.Store(pwdUnreadable)
-		return
-	}
-	if !ok || raw == "" {
-		s.pwdVersion.Store(0)
-		s.pwdState.Store(pwdReady)
-		return
-	}
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n < 0 {
-		log.Printf("[auth] password version %q is not a counter; rejecting sessions until login can read it", raw)
-		s.pwdState.Store(pwdUnreadable)
-		return
-	}
-	s.applyPasswordVersion(n)
-}
-
 // checkSetupToken compares got with the active setup token in constant time.
 // It fails when no token is active.
 func (s *Server) checkSetupToken(got string) bool {
@@ -495,19 +436,39 @@ func (s *Server) checkSetupToken(got string) bool {
 	return s.setupToken != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.setupToken)) == 1
 }
 
-// POST /api/auth/init — sets the password for the first time; rejected if already set.
-// Requires the setup token from the server log.
+// audit records one auth_audit row, best effort: a failed write is logged and
+// never changes the response.
+func (s *Server) audit(r *http.Request, e db.AuthAudit) {
+	pg := s.pgDB()
+	if pg == nil {
+		return
+	}
+	if e.ClientIP == "" && r != nil {
+		e.ClientIP = clientIP(r, s.trustedProxies)
+	}
+	if e.Actor == "" && r != nil {
+		if p := currentPrincipal(r); p != nil {
+			e.Actor = p.Username
+		}
+	}
+	if err := pg.RecordAuthAudit(e); err != nil {
+		log.Printf("[auth] audit %s: %v", e.Action, err)
+	}
+}
+
+// POST /api/auth/init — sets the built-in account's password for the first time;
+// rejected if already set. Requires the setup token from the server log.
 func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	existing, _, err := pg.GetSetting(s.passwordHashKey())
+	existing, err := pg.GetUserByUsername(s.adminUsername())
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if existing != "" {
+	if existing != nil && existing.PasswordHash != "" {
 		writeErr(w, 403, "Password is already set")
 		return
 	}
@@ -533,23 +494,25 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "Password encryption failed")
 		return
 	}
-	// The hash and version commit in one transaction. ON CONFLICT DO NOTHING on the
-	// hash keeps the first password: the GetSetting above is only a fast-fail path.
-	// bcrypt runs tens of milliseconds, another request may set the password meanwhile, and the read check itself can fail under an outage.
-	version, inserted, err := pg.InsertPassword(s.passwordHashKey(), string(hash), s.passwordVersionKey())
-	if err != nil {
-		writeErr(w, 500, "Save failed: "+err.Error())
+	// The hash and version commit in one statement that only fills an empty
+	// password: the read above is only a fast-fail path. bcrypt runs tens of
+	// milliseconds, another request may set the password meanwhile, and the read
+	// check itself can fail under an outage.
+	u, err := pg.InitAdminPassword(s.adminUsername(), string(hash))
+	if errors.Is(err, db.ErrPasswordSet) {
+		writeErr(w, 403, "Password is already set")
 		return
 	}
-	if !inserted {
-		writeErr(w, 403, "Password is already set")
+	if err != nil {
+		writeErr(w, 500, "Save failed: "+err.Error())
 		return
 	}
 	s.setupMu.Lock()
 	s.setupToken = ""
 	s.setupMu.Unlock()
-	s.applyPasswordVersion(version)
-	tok, err := signJWTVersion(s.jwtKey, version)
+	s.invalidateAccess()
+	s.audit(r, db.AuthAudit{UserID: &u.ID, Username: u.Username, Actor: u.Username, Action: "init", Result: db.AuditSuccess, Message: "initial administrator password set"})
+	tok, err := signUserJWT(s.jwtKey, u.ID, u.Username, u.TokenVersion)
 	if err != nil {
 		writeErr(w, 500, "token generation failed")
 		return
@@ -557,15 +520,17 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 
-// POST /api/auth/change-password — changes the admin password. Requires a valid
-// token (this route is under /api/auth/* which requireAuth exempts, so the token
-// is validated here) AND the current password.
+// POST /api/auth/change-password — changes the caller's own password. Requires a
+// valid token (this route is under /api/auth/* which requireAuth exempts, so the
+// token is validated here) AND the current password. It is the one action an
+// account that must change its password may take.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	if !s.sessionOK(extractToken(r)) {
+	p, ok := s.sessionPrincipal(extractToken(r))
+	if !ok {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
@@ -591,19 +556,26 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, msg)
 		return
 	}
-	hash, ok, err := pg.GetSetting(s.passwordHashKey())
+	var u *db.User
+	var err error
+	if p.UserID != 0 {
+		u, err = pg.GetUserByID(p.UserID)
+	} else {
+		u, err = pg.GetUserByUsername(s.adminUsername())
+	}
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if !ok || hash == "" {
+	if u == nil || u.PasswordHash == "" {
 		writeErr(w, 403, "Password not initialized; set a password first")
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.OldPassword)); err != nil {
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.OldPassword)); err != nil {
 		// 403, not 401: the frontend treats any 401 as an expired session and
 		// redirects to /login. A wrong current password is a failed re-check on
 		// a valid session, like authInit's bad setup token.
+		s.audit(r, db.AuthAudit{UserID: &u.ID, Username: u.Username, Actor: u.Username, Action: "change_password", Result: db.AuditFailure, Message: "current password is wrong"})
 		writeErr(w, 403, "Current password is wrong")
 		return
 	}
@@ -614,13 +586,13 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// Hash and version commit together. A failed write returns 500 and leaves
 	// the previous session valid. This response has no replacement token.
-	version, err := pg.RotatePassword(s.passwordHashKey(), string(newHash), s.passwordVersionKey())
-	if err != nil {
+	if _, _, err := pg.RotateUserPassword(u.ID, string(newHash), false); err != nil {
 		writeErr(w, 500, "Save failed: "+err.Error())
 		return
 	}
+	s.invalidateAccess()
 	s.passwordChangeReset(r)
-	s.applyPasswordVersion(version)
+	s.audit(r, db.AuthAudit{UserID: &u.ID, Username: u.Username, Actor: u.Username, Action: "change_password", Result: db.AuditSuccess})
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -644,20 +616,27 @@ func (s *Server) passwordChangeReset(r *http.Request) {
 	s.pwdLimit.reset(pwdLimitTokenPrefix + extractToken(r))
 }
 
-// POST /api/auth/login — validates username/password and returns a JWT.
+// POST /api/auth/login — validates username/password against users and returns a JWT.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	s.login(w, r, pg.GetSetting)
+	s.login(w, r, pg.GetUserByUsername)
 }
 
-// login is authLogin past the data-source check; getSetting is pg.GetSetting,
-// a parameter so tests can run it without PostgreSQL. Every attempt counts
-// against the caller's IP (s.loginLimit, keyed by clientIP) and a successful
-// one clears it. There is no per-account lockout and no password length check here.
-func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(string) (string, bool, error)) {
+// dummyHash is compared against when the username is unknown, so an unknown
+// name costs the same bcrypt work as a wrong password.
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("artex-no-such-user-placeholder"), bcrypt.DefaultCost)
+
+// login is authLogin past the data-source check; lookup is
+// pg.GetUserByUsername, a parameter so tests can run it without PostgreSQL.
+// Every attempt counts against the caller's IP (s.loginLimit, keyed by
+// clientIP) and a successful one clears it. There is no per-account lockout
+// (it would let anyone lock the ARTEX account out) and no password length
+// check here. Usernames match case-insensitively; the built-in account still
+// signs in as "ARTEX".
+func (s *Server) login(w http.ResponseWriter, r *http.Request, lookup func(string) (*db.User, error)) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
@@ -673,35 +652,52 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 400, "Invalid request format")
 		return
 	}
-	if req.Username != "ARTEX" {
+	name := strings.TrimSpace(req.Username)
+	var u *db.User
+	if name != "" {
+		var err error
+		if u, err = lookup(name); err != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+	}
+	fail := func(uid *int64, msg string) {
+		s.audit(r, db.AuthAudit{UserID: uid, Username: name, Actor: name, Action: "login", Result: db.AuditFailure, ClientIP: ip, Message: msg})
 		writeErr(w, 401, "Incorrect username or password")
+	}
+	if u == nil {
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(req.Password))
+		fail(nil, "unknown user")
 		return
 	}
-	hash, ok, err := getSetting(s.passwordHashKey())
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
+	if u.PasswordHash == "" {
+		if strings.EqualFold(u.Username, s.adminUsername()) {
+			writeErr(w, 403, "Password not initialized; set a password first")
+			return
+		}
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(req.Password))
+		fail(&u.ID, "account has no local password")
 		return
 	}
-	if !ok || hash == "" {
-		writeErr(w, 403, "Password not initialized; set a password first")
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)); err != nil {
+		fail(&u.ID, "wrong password")
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
-		writeErr(w, 401, "Incorrect username or password")
+	if u.DisabledAt != nil {
+		fail(&u.ID, "account disabled")
 		return
 	}
 	s.loginLimit.reset(ip)
-	if s.pwdState.Load() == pwdUnreadable {
-		s.loadPasswordVersion()
-	}
-	if s.pwdState.Load() == pwdUnreadable {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	}
-	tok, err := signJWTVersion(s.jwtKey, s.pwdVersion.Load())
+	tok, err := signUserJWT(s.jwtKey, u.ID, u.Username, u.TokenVersion)
 	if err != nil {
 		writeErr(w, 500, "token generation failed")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"token": tok})
+	if pg := s.pgDB(); pg != nil {
+		if err := pg.MarkUserLogin(u.ID); err != nil {
+			log.Printf("[auth] record login of user %d: %v", u.ID, err)
+		}
+	}
+	s.audit(r, db.AuthAudit{UserID: &u.ID, Username: u.Username, Actor: u.Username, Action: "login", Result: db.AuditSuccess, ClientIP: ip})
+	writeJSON(w, 200, map[string]any{"token": tok, "must_change_password": u.MustChangePassword})
 }

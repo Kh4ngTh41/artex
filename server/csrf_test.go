@@ -106,11 +106,10 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 	defer stopTestServer(t, s, cancel)
 
 	stamp := time.Now().UnixNano()
-	s.authHashKey = fmt.Sprintf("test.password_hash.%d", stamp)
-	s.authVersionKey = fmt.Sprintf("test.password_version.%d", stamp)
+	s.authUser = fmt.Sprintf("test-admin-%d", stamp)
 	prefix := fmt.Sprintf("csrf-%d-", stamp)
 	defer func() { // deferred, not t.Cleanup: it must run before m.Close
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM users WHERE username=$1`, s.authUser)
 		_, _ = m.pg.Exec(`DELETE FROM mcp_servers WHERE name LIKE $1`, prefix+"%")
 	}()
 	s.setupMu.Lock()
@@ -135,7 +134,7 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 	stale := token(rec)
 	// Login the same way, then from the browser: the login page posts from the
 	// console's own origin and may still hold the cookie of an earlier session.
-	login := `{"username":"ARTEX","password":"correct-horse-1"}`
+	login := fmt.Sprintf(`{"username":%q,"password":"correct-horse-1"}`, s.authUser)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, csrfRequest("POST", "/api/auth/login", login, nil))
 	token(rec)

@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"golang.org/x/crypto/bcrypt"
@@ -66,27 +65,19 @@ func changePasswordServer(t *testing.T, clk *fakeClock) (*Server, string, func(r
 	}
 	t.Cleanup(func() { m.Close() })
 
-	stamp := time.Now().UnixNano()
 	s := &Server{
-		m:              m,
-		jwtKey:         []byte("0123456789abcdef0123456789abcdef"),
-		loginLimit:     newLoginLimiter(clk.now),
-		pwdLimit:       newLoginLimiter(clk.now),
-		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
-		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
+		m:          m,
+		jwtKey:     []byte("0123456789abcdef0123456789abcdef"),
+		loginLimit: newLoginLimiter(clk.now),
+		pwdLimit:   newLoginLimiter(clk.now),
 	}
-	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
-	})
 	hash, err := bcrypt.GenerateFromPassword([]byte(changePasswordOK), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pg.SetSetting(s.passwordHashKey(), string(hash)); err != nil {
-		t.Fatal(err)
-	}
-	s.applyPasswordVersion(0)
-	tok, err := signJWTVersion(s.jwtKey, 0)
+	u := testUser(t, m, string(hash), db.RoleAdmin)
+	s.authUser = u.Username
+	tok, err := signUserJWT(s.jwtKey, u.ID, u.Username, u.TokenVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +149,7 @@ func TestChangePasswordSuccessResetsCounter(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	login := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-2"}`))
+	login := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(fmt.Sprintf(`{"username":%q,"password":"correct-horse-2"}`, s.authUser)))
 	login.RemoteAddr = ip
 	s.authLogin(w, login)
 	if w.Code != 200 {

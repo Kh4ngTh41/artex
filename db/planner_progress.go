@@ -24,7 +24,9 @@ import (
 //
 // A task credential counts by its row, not its password: the password is
 // sealed with a fresh nonce on every save, so saving the same credential again
-// would otherwise look like new input and re-arm the breaker.
+// would otherwise look like new input and re-arm the breaker. A project
+// document counts by its id, kind and length for the same reason (its content
+// is sealed).
 type PlanningSnapshot struct {
 	OpenGoals   int    `json:"open_goals"`
 	Ready       int    `json:"ready"`
@@ -45,6 +47,7 @@ func (s *ExplorationStore) PlanningSnapshot(ctx context.Context) (PlanningSnapsh
           ||COALESCE((SELECT goal||description||COALESCE(active_llm_profile_id::text,'')||llm_chain_revision::text FROM tasks WHERE exploration_id=$1),'')
           ||COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id)::text FROM task_constraints c WHERE exploration_id=$1),'')
  ||COALESCE((SELECT jsonb_agg(jsonb_build_array(c.id,c.domain,c.username,c.source,c.note) ORDER BY c.id)::text FROM task_credentials c JOIN tasks t ON t.id=c.task_id WHERE t.exploration_id=$1),'')
+ ||'|docs:'||COALESCE((SELECT jsonb_agg(jsonb_build_array(pd.id,pd.kind,pd.chars) ORDER BY pd.id)::text FROM task_project_docs pd JOIN tasks t ON t.id=pd.task_id WHERE t.exploration_id=$1),'')
  ||'|scope:'||COALESCE((SELECT jsonb_agg(jsonb_build_array(sc.id,sc.kind,sc.company_id,sc.domain,sc.net::text,sc.value,sc.source,sc.expanded) ORDER BY sc.id)::text FROM task_scope sc JOIN tasks t ON t.id=sc.task_id WHERE t.exploration_id=$1 AND sc.source<>'agent'),'')
  ||'|assets:'||COALESCE((SELECT count(*)::text FROM tasks t JOIN assets a ON a.task_ids @> ARRAY[t.id] WHERE t.exploration_id=$1),'')
  ||'|links:'||COALESCE((SELECT count(*)::text||':'||COALESCE(max(l.updated_at)::text,'') FROM task_asset_links l JOIN tasks t ON t.id=l.task_id WHERE t.exploration_id=$1),''))

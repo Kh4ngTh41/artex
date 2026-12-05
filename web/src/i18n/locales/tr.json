@@ -2823,5 +2823,22 @@
   "{count} calls · last call {time}": "{count} çağrı · son çağrı {time}",
   "No calls recorded yet": "Henüz kayıtlı çağrı yok",
   "Calls per tool": "Araç başına çağrılar",
-  "Calls per agent": "Ajan başına çağrılar"
+  "Calls per agent": "Ajan başına çağrılar",
+  "Project documents": "Proje belgeleri",
+  "Project documents (optional)": "Proje belgeleri (isteğe bağlı)",
+  "Authorization letter, scope, scoring rules or credentials. The extracted text is given to the planner and workers (capped in size) and sent to the configured LLM provider; credentials documents are stored encrypted and read by workers only on request.": "Yetki yazısı, kapsam, puanlama kuralları veya kimlik bilgileri. Çıkarılan metin planlayıcıya ve worker'lara verilir (boyutu sınırlıdır) ve yapılandırılmış LLM sağlayıcısına gönderilir; kimlik bilgisi belgeleri şifreli saklanır ve worker'lar tarafından yalnızca istek üzerine okunur.",
+  "Authorization letters, scope, scoring rules and credentials for this task. Their text is given to the planner and workers (capped in size); credentials documents are stored encrypted and read by workers only on request.": "Bu görevin yetki yazıları, kapsamı, puanlama kuralları ve kimlik bilgileri. Metinleri planlayıcıya ve worker'lara verilir (boyutu sınırlıdır); kimlik bilgisi belgeleri şifreli saklanır ve worker'lar tarafından yalnızca istek üzerine okunur.",
+  "Authorization": "Yetkilendirme",
+  "Scope": "Kapsam",
+  "Scoring rules": "Puanlama kuralları",
+  "Document kind": "Belge türü",
+  "Upload documents": "Belge yükle",
+  ".md .txt .csv .json .yaml .docx .pdf, up to 10 MB each, 20 per task": ".md .txt .csv .json .yaml .docx .pdf, her biri en fazla 10 MB, görev başına 20",
+  "{size}, {chars} characters": "{size}, {chars} karakter",
+  "cut to the first 256 KB of text": "metnin ilk 256 KB'ına kısaltıldı",
+  "Delete document": "Belgeyi sil",
+  "Stored encrypted. Not shown in prompts: workers read it on request.": "Şifreli saklanır. Promptlarda gösterilmez: worker'lar istek üzerine okur.",
+  "PDF text is extracted best-effort (simple fonts only); check the preview, and upload a .txt or .md copy if text is missing.": "PDF metni en iyi çabayla çıkarılır (yalnızca basit yazı tipleri); önizlemeyi kontrol edin, metin eksikse .txt veya .md kopyası yükleyin.",
+  "No project documents": "Proje belgesi yok",
+  "Upload documents below, or attach them when creating the task.": "Belgeleri aşağıdan yükleyin veya görevi oluştururken ekleyin."
 }

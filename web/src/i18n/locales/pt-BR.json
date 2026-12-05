@@ -2823,5 +2823,22 @@
   "{count} calls · last call {time}": "{count} chamadas · última chamada {time}",
   "No calls recorded yet": "Nenhuma chamada registrada ainda",
   "Calls per tool": "Chamadas por ferramenta",
-  "Calls per agent": "Chamadas por agente"
+  "Calls per agent": "Chamadas por agente",
+  "Project documents": "Documentos do projeto",
+  "Project documents (optional)": "Documentos do projeto (opcional)",
+  "Authorization letter, scope, scoring rules or credentials. The extracted text is given to the planner and workers (capped in size) and sent to the configured LLM provider; credentials documents are stored encrypted and read by workers only on request.": "Carta de autorização, escopo, regras de pontuação ou credenciais. O texto extraído é entregue ao planejador e aos workers (com tamanho limitado) e enviado ao provedor de LLM configurado; documentos de credenciais são armazenados criptografados e lidos pelos workers somente sob demanda.",
+  "Authorization letters, scope, scoring rules and credentials for this task. Their text is given to the planner and workers (capped in size); credentials documents are stored encrypted and read by workers only on request.": "Cartas de autorização, escopo, regras de pontuação e credenciais desta tarefa. O texto é entregue ao planejador e aos workers (com tamanho limitado); documentos de credenciais são armazenados criptografados e lidos pelos workers somente sob demanda.",
+  "Authorization": "Autorização",
+  "Scope": "Escopo",
+  "Scoring rules": "Regras de pontuação",
+  "Document kind": "Tipo de documento",
+  "Upload documents": "Enviar documentos",
+  ".md .txt .csv .json .yaml .docx .pdf, up to 10 MB each, 20 per task": ".md .txt .csv .json .yaml .docx .pdf, até 10 MB cada, 20 por tarefa",
+  "{size}, {chars} characters": "{size}, {chars} caracteres",
+  "cut to the first 256 KB of text": "cortado aos primeiros 256 KB de texto",
+  "Delete document": "Excluir documento",
+  "Stored encrypted. Not shown in prompts: workers read it on request.": "Armazenado criptografado. Fora dos prompts: os workers o leem sob demanda.",
+  "PDF text is extracted best-effort (simple fonts only); check the preview, and upload a .txt or .md copy if text is missing.": "O texto de PDF é extraído na medida do possível (apenas fontes simples); confira a prévia e envie uma cópia .txt ou .md se faltar texto.",
+  "No project documents": "Nenhum documento do projeto",
+  "Upload documents below, or attach them when creating the task.": "Envie documentos abaixo ou anexe-os ao criar a tarefa."
 }

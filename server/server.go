@@ -890,6 +890,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/credentials", perm.Authenticated, s.listTaskCredentials)
 	s.handle(mux, "POST /api/tasks/{id}/credentials", perm.Authenticated, s.addTaskCredential)
 	s.handle(mux, "DELETE /api/tasks/{id}/credentials/{cid}", perm.Authenticated, s.deleteTaskCredential)
+	s.handle(mux, "GET /api/tasks/{id}/project-docs", perm.Authenticated, s.listTaskProjectDocs)
+	s.handle(mux, "POST /api/tasks/{id}/project-docs", perm.Authenticated, s.uploadTaskProjectDoc)
+	s.handle(mux, "DELETE /api/tasks/{id}/project-docs/{did}", perm.Authenticated, s.deleteTaskProjectDoc)
+	s.handle(mux, "POST /api/project-doc-drafts", perm.Authenticated, s.uploadDraftProjectDoc)
+	s.handle(mux, "GET /api/project-doc-drafts/{draft}", perm.Authenticated, s.listDraftProjectDocs)
+	s.handle(mux, "DELETE /api/project-doc-drafts/{draft}/{did}", perm.Authenticated, s.deleteDraftProjectDoc)
 	s.handle(mux, "POST /api/tasks/{id}/archive", perm.Authenticated, s.queueTaskArchive)
 	s.handle(mux, "POST /api/tasks/archive/batch", perm.Authenticated, s.queueTaskArchivesBatch)
 	s.handle(mux, "POST /api/task-archives/{id}/restore", perm.Authenticated, s.queueTaskArchiveRestore)
@@ -1962,6 +1968,9 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// ProjectDocDraftID: the draft holding project documents uploaded in the
+	// new-task dialog (POST /api/project-doc-drafts); bound to the task before launch.
+	ProjectDocDraftID string `json:"project_doc_draft_id,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -1989,6 +1998,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if req.ProjectDocDraftID != "" && !draftIDPattern.MatchString(req.ProjectDocDraftID) {
+		writeErr(w, 400, "invalid project document draft id")
 		return
 	}
 	if req.TimeoutSeconds < 0 {
@@ -2062,6 +2075,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
 				return
 			}
+		}
+	}
+	// Project documents staged in the dialog join the task before launch, so the
+	// first planning round already sees them.
+	if req.ProjectDocDraftID != "" {
+		if !s.bindTaskProjectDocs(w, t.ID, req.ProjectDocDraftID) {
+			return
 		}
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.

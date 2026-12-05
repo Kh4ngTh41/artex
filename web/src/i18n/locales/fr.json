@@ -2823,5 +2823,22 @@
   "{count} calls · last call {time}": "{count} appels · dernier appel {time}",
   "No calls recorded yet": "Aucun appel enregistré pour l'instant",
   "Calls per tool": "Appels par outil",
-  "Calls per agent": "Appels par agent"
+  "Calls per agent": "Appels par agent",
+  "Project documents": "Documents du projet",
+  "Project documents (optional)": "Documents du projet (facultatif)",
+  "Authorization letter, scope, scoring rules or credentials. The extracted text is given to the planner and workers (capped in size) and sent to the configured LLM provider; credentials documents are stored encrypted and read by workers only on request.": "Lettre d'autorisation, périmètre, règles de notation ou identifiants. Le texte extrait est transmis au planificateur et aux workers (taille plafonnée) et envoyé au fournisseur LLM configuré ; les documents d'identifiants sont stockés chiffrés et lus par les workers uniquement sur demande.",
+  "Authorization letters, scope, scoring rules and credentials for this task. Their text is given to the planner and workers (capped in size); credentials documents are stored encrypted and read by workers only on request.": "Lettres d'autorisation, périmètre, règles de notation et identifiants de cette tâche. Leur texte est transmis au planificateur et aux workers (taille plafonnée) ; les documents d'identifiants sont stockés chiffrés et lus par les workers uniquement sur demande.",
+  "Authorization": "Autorisation",
+  "Scope": "Périmètre",
+  "Scoring rules": "Règles de notation",
+  "Document kind": "Type de document",
+  "Upload documents": "Téléverser des documents",
+  ".md .txt .csv .json .yaml .docx .pdf, up to 10 MB each, 20 per task": ".md .txt .csv .json .yaml .docx .pdf, jusqu'à 10 Mo chacun, 20 par tâche",
+  "{size}, {chars} characters": "{size}, {chars} caractères",
+  "cut to the first 256 KB of text": "réduit aux 256 premiers Ko de texte",
+  "Delete document": "Supprimer le document",
+  "Stored encrypted. Not shown in prompts: workers read it on request.": "Stocké chiffré. Absent des prompts : les workers le lisent sur demande.",
+  "PDF text is extracted best-effort (simple fonts only); check the preview, and upload a .txt or .md copy if text is missing.": "Le texte des PDF est extrait au mieux (polices simples uniquement) ; vérifiez l'aperçu et téléversez une copie .txt ou .md si du texte manque.",
+  "No project documents": "Aucun document du projet",
+  "Upload documents below, or attach them when creating the task.": "Téléversez des documents ci-dessous, ou joignez-les lors de la création de la tâche."
 }

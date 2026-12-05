@@ -1486,6 +1486,24 @@ export type TaskCredential = TaskCredentialInput & {
   updated_at: string;
 };
 
+// Project documents (docs/antifox-port.md §3): text extracted from files the
+// operator attaches to a task. preview is empty for credentials documents.
+export type ProjectDocKind = "authorization" | "scope" | "scoring" | "credentials" | "other";
+
+export type ProjectDoc = {
+  id: number;
+  task_id?: number;
+  name: string;
+  kind: ProjectDocKind;
+  file_ext: string;
+  size_bytes: number;
+  chars: number;
+  truncated: boolean;
+  extract_note: string;
+  preview: string;
+  created_at: string;
+};
+
 export interface AssetInterceptRule {
   id: number;
   enabled: boolean;

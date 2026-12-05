@@ -2882,6 +2882,9 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		// read_project_doc: full text of an operator-attached project document
+		// that the system-prompt digest cut (credentials excluded for the planner).
+		t.readProjectDoc(),
 	}
 }
 

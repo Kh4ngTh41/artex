@@ -101,6 +101,12 @@ services:
       ARTEX_CC_EFFORT: ${ARTEX_CC_EFFORT:-}
       ARTEX_CC_MAX_BUDGET_USD: ${ARTEX_CC_MAX_BUDGET_USD:-}
       ARTEX_CC_SUBAGENTS: ${ARTEX_CC_SUBAGENTS:-}
+      # claude-code LLM profiles (docs/claude-code-provider.md): the token from
+      # `claude setup-token`, used by profiles that have no key of their own.
+      # Read at startup and dropped from the environment afterwards.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      ARTEX_CCP_HOLD_SEC: ${ARTEX_CCP_HOLD_SEC:-}
+      ARTEX_CCP_MAX_PROCS: ${ARTEX_CCP_MAX_PROCS:-}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

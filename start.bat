@@ -10,6 +10,7 @@ rem
 rem It does exactly one thing: run artex.exe and, once the process exits, decide by exit code whether to relaunch it.
 rem
 rem   0      user stopped normally -> exit the loop
+rem   75     restart requested (self-update) -> rerun at once
 rem   other  crash             -> rerun after backoff (1->2->4... up to 60 seconds)
 
 setlocal enabledelayedexpansion
@@ -31,6 +32,12 @@ set "code=!ERRORLEVEL!"
 if "!code!"=="0" (
 	echo [artex] exited normally
 	exit /b 0
+)
+
+if "!code!"=="75" (
+	echo [artex] restart requested ^(update^), restarting now
+	set /a delay=1
+	goto loop
 )
 
 echo [artex] abnormal exit ^(code=!code!^), restarting in !delay!s 1>&2

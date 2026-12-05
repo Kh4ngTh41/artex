@@ -89,6 +89,8 @@ type Server struct {
 	// authUser overrides the built-in account's username ("ARTEX"). Tests set
 	// a unique name so a shared database is left alone.
 	authUser string
+	// update is the self-update state (update.go).
+	update updateState
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -838,6 +840,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 	s.registerRBACRoutes(mux)
+	s.registerUpdateRoutes(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)

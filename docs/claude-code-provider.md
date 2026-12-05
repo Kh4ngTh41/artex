@@ -64,6 +64,12 @@ advice).
   before the scrub. Never both variables in one child. No credential at all →
   the provider returns a clear error on the first call (and the connection test
   says so).
+- Host run (`scripts/run-local.sh`): with `ARTEX_CCP_USE_CLI_LOGIN=1`, a
+  profile without a key uses the claude CLI login of the server's user instead
+  of a token: the child keeps the default config dir (`~/.claude`) and gets no
+  credential variable. It wins over the env token and loses to a profile key.
+  The lockdown flags still apply (checked: no user CLAUDE.md, settings, MCP or
+  tools reach the session).
 - `CLAUDE_CODE_OAUTH_TOKEN` joins `secretEnv` (server/env_scrub.go) and the
   sealed-environment test (server/envseal_linux_test.go) in the same change;
   docker-compose passes it through.

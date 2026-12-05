@@ -148,7 +148,7 @@ func (p *Provider) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 
 // serve answers one request.
 func (m *Manager) serve(ctx context.Context, prof Profile, req llm.CompletionRequest, yield func(llm.StreamEvent) bool) error {
-	cred, err := selectCredential(prof.APIKey, m.o.EnvToken)
+	cred, err := selectCredential(prof.APIKey, m.o.EnvToken, m.o.UseCLILogin)
 	if err != nil {
 		return err
 	}
@@ -656,9 +656,13 @@ func (m *Manager) childEnv(cred credential) []string {
 			env = append(env, k+"="+v)
 		}
 	}
+	// The CLI login lives in the default config dir (~/.claude), so that mode
+	// keeps it and sets no credential variable; the flags still lock the
+	// session down (no user settings, MCP, skills or built-in tools).
+	if cred.name != "" {
+		env = append(env, "CLAUDE_CONFIG_DIR="+m.o.ConfigDir, cred.name+"="+cred.value)
+	}
 	env = append(env,
-		"CLAUDE_CONFIG_DIR="+m.o.ConfigDir,
-		cred.name+"="+cred.value,
 		"MCP_TOOL_TIMEOUT="+mcpToolTimeoutMS,
 		"DISABLE_AUTOUPDATER=1",
 		"DISABLE_TELEMETRY=1",

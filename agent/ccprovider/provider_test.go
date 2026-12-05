@@ -520,15 +520,19 @@ func TestQuotaAndAuthErrors(t *testing.T) {
 func TestCredentialSelection(t *testing.T) {
 	cases := []struct {
 		key, env, wantName, wantValue string
-		wantErr                       bool
+		login, wantErr                bool
 	}{
-		{"sk-ant-oat01-abc", "sk-ant-oat01-env", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-abc", false},
-		{" sk-ant-api03-key ", "sk-ant-oat01-env", "ANTHROPIC_API_KEY", "sk-ant-api03-key", false},
-		{"", "sk-ant-oat01-env", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-env", false},
-		{"", "", "", "", true},
+		{"sk-ant-oat01-abc", "sk-ant-oat01-env", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-abc", false, false},
+		{" sk-ant-api03-key ", "sk-ant-oat01-env", "ANTHROPIC_API_KEY", "sk-ant-api03-key", false, false},
+		{"", "sk-ant-oat01-env", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-env", false, false},
+		{"", "", "", "", false, true},
+		// CLI login: no variable, wins over the env token, loses to a profile key.
+		{"", "sk-ant-oat01-env", "", "", true, false},
+		{"", "", "", "", true, false},
+		{"sk-ant-oat01-abc", "", "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-abc", true, false},
 	}
 	for _, c := range cases {
-		cred, err := selectCredential(c.key, c.env)
+		cred, err := selectCredential(c.key, c.env, c.login)
 		if c.wantErr {
 			if !errors.Is(err, errNoCredential) {
 				t.Errorf("%q/%q: err = %v", c.key, c.env, err)
@@ -537,6 +541,19 @@ func TestCredentialSelection(t *testing.T) {
 		}
 		if err != nil || cred.name != c.wantName || cred.value != c.wantValue {
 			t.Errorf("%q/%q: got %+v %v", c.key, c.env, cred, err)
+		}
+	}
+
+	// End to end, CLI login: no credential variable and no CLAUDE_CONFIG_DIR,
+	// so the CLI reads the login from its default config dir.
+	{
+		h := newHarness(t, func(o *Options) { o.UseCLILogin = true })
+		h.mustCall(context.Background(), testProf, llm.CompletionRequest{Messages: []llm.Message{llm.UserText("hi")}})
+		rec := h.records()[0]
+		for _, k := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"} {
+			if _, ok := envOf(rec, k); ok {
+				t.Errorf("CLI login mode set %s", k)
+			}
 		}
 	}
 

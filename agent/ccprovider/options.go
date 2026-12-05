@@ -45,7 +45,12 @@ type Options struct {
 	Registry  *mcpbridge.Registry // where held bindings are registered
 	// EnvToken is CLAUDE_CODE_OAUTH_TOKEN as captured at startup; used when a
 	// profile has no api_key.
-	EnvToken    string
+	EnvToken string
+	// UseCLILogin (ARTEX_CCP_USE_CLI_LOGIN=1) lets a profile without a key run
+	// on the login of the claude CLI for the server's user (~/.claude):
+	// the child keeps the default config dir and gets no credential variable.
+	// Meant for a host run (scripts/run-local.sh); it wins over EnvToken.
+	UseCLILogin bool
 	HoldTimeout time.Duration // idle limit for parked tool calls; 0 = default
 	MaxProcs    int           // live CLI processes; 0 = default
 	ExtraEnv    []string      // appended to the child env (tests)
@@ -56,15 +61,16 @@ type Options struct {
 }
 
 // OptionsFromEnv reads ARTEX_CC_BIN, ARTEX_CC_BRIDGE_URL, ARTEX_CCP_HOLD_SEC,
-// ARTEX_CCP_MAX_PROCS and CLAUDE_CODE_OAUTH_TOKEN. The config dir is
+// ARTEX_CCP_MAX_PROCS, ARTEX_CCP_USE_CLI_LOGIN and CLAUDE_CODE_OAUTH_TOKEN. The config dir is
 // <dataDir>/claude-code-provider.
 func OptionsFromEnv(dataDir string, reg *mcpbridge.Registry) Options {
 	o := Options{
-		Bin:       envOr("ARTEX_CC_BIN", "claude"),
-		ConfigDir: filepath.Join(dataDir, "claude-code-provider"),
-		BridgeURL: strings.TrimRight(envOr("ARTEX_CC_BRIDGE_URL", defaultBridgeURL), "/"),
-		Registry:  reg,
-		EnvToken:  strings.TrimSpace(os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")),
+		Bin:         envOr("ARTEX_CC_BIN", "claude"),
+		ConfigDir:   filepath.Join(dataDir, "claude-code-provider"),
+		BridgeURL:   strings.TrimRight(envOr("ARTEX_CC_BRIDGE_URL", defaultBridgeURL), "/"),
+		Registry:    reg,
+		EnvToken:    strings.TrimSpace(os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")),
+		UseCLILogin: strings.TrimSpace(os.Getenv("ARTEX_CCP_USE_CLI_LOGIN")) == "1",
 	}
 	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ARTEX_CCP_HOLD_SEC"))); err == nil && v > 0 {
 		o.HoldTimeout = time.Duration(v) * time.Second
@@ -113,26 +119,28 @@ type Profile struct {
 
 // credential is the one auth variable a child gets.
 type credential struct {
-	name, value string
+	name, value string // name "" = the CLI's own login: no variable, default config dir
 	source      string // human-readable, for error messages
 }
 
 // errNoCredential is returned when neither the profile nor the server
 // environment has a credential. "status 401" keeps it out of same-provider
 // retries and marks the profile as hard-failing in the pool.
-var errNoCredential = errors.New("claude-code: no credential (status 401): paste a token from `claude setup-token` or an Anthropic API key into the profile, or set CLAUDE_CODE_OAUTH_TOKEN in the server environment")
+var errNoCredential = errors.New("claude-code: no credential (status 401): paste a token from `claude setup-token` or an Anthropic API key into the profile, set CLAUDE_CODE_OAUTH_TOKEN in the server environment, or set ARTEX_CCP_USE_CLI_LOGIN=1 to use the claude CLI login of the server's user")
 
 // selectCredential picks the child's credential (docs/claude-code-provider.md
 // §3.1): a setup-token in the profile → CLAUDE_CODE_OAUTH_TOKEN; any other
-// profile key → ANTHROPIC_API_KEY; none → the server's startup
-// CLAUDE_CODE_OAUTH_TOKEN. Never both variables.
-func selectCredential(apiKey, envToken string) (credential, error) {
+// profile key → ANTHROPIC_API_KEY; none → the claude CLI login when useLogin,
+// else the server's startup CLAUDE_CODE_OAUTH_TOKEN. Never both variables.
+func selectCredential(apiKey, envToken string, useLogin bool) (credential, error) {
 	apiKey = strings.TrimSpace(apiKey)
 	switch {
 	case strings.HasPrefix(apiKey, oauthTokenPrefix):
 		return credential{"CLAUDE_CODE_OAUTH_TOKEN", apiKey, "the profile's Claude Code token"}, nil
 	case apiKey != "":
 		return credential{"ANTHROPIC_API_KEY", apiKey, "the profile's Anthropic API key"}, nil
+	case useLogin:
+		return credential{source: "the claude CLI login of the server's user (~/.claude)"}, nil
 	case strings.TrimSpace(envToken) != "":
 		return credential{"CLAUDE_CODE_OAUTH_TOKEN", strings.TrimSpace(envToken), "CLAUDE_CODE_OAUTH_TOKEN from the server environment"}, nil
 	}

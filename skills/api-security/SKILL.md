@@ -122,6 +122,8 @@ BFLA, function level:
 | jwt_tool | JWT attack automation | pip-installable; verify before use |
 | ffuf, kiterunner | endpoint brute force | verify container availability |
 | Burp Autorize, AuthMatrix | two-session authorization diffing | only where a Burp instance exists |
+| OWASP ZAP (`zap-cli quick-scan`) | automated API scan against an OpenAPI or live endpoint | verify availability; active scan counts against the impact budget |
+| REST-Attacker (`rest-attacker scan openapi.yaml`) | spec-driven REST checks | pip-installable; verify before use |
 
 The upstream playbook also names Vespasian, Entropy, Escape DAST, FireTail, and api.sh; treat those as references until verified in this environment, and prefer the manual checklists over unverified tooling.
 

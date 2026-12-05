@@ -2630,6 +2630,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "POST") throw new Error("demo mode does not support side questions");
   }
 
+  // ── .docx reports: the demo has no templates or reports and renders nothing ──
+  if (path === "/report-templates" && m === "GET") return { templates: [], locales: ["en", "zh-CN", "zh-TW", "vi"] };
+  if (path === "/reports/capability") return { docx: false, error: "demo mode does not render reports", llm: false };
+  if (path === "/reports" && m === "GET") return { reports: [] };
+  if (seg[0] === "tasks" && seg[2] === "reports" && m === "POST")
+    throw new Error("demo mode does not generate reports");
+
   // ── Write fallback: succeed without persisting ──
   if (["POST", "PUT", "PATCH", "DELETE"].includes(m)) return { ok: true };
 

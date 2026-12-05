@@ -173,7 +173,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
       hashcat hydra john ncrack openssh-client ssh-audit sshpass \
     && rm -rf /var/lib/apt/lists/*
-# Python packages needed by agent-generated scripts
+# Python packages needed by agent-generated scripts, plus python-docx, which
+# renders the .docx report deliverable (report/docx_render.go). It is installed
+# for this python (/usr/local/bin/python3, the python3 on PATH): Debian's
+# python3-docx package would only serve /usr/bin/python3.
 RUN pip install --no-cache-dir --break-system-packages \
       requests==2.32.3 \
       beautifulsoup4==4.12.3 \
@@ -182,7 +185,10 @@ RUN pip install --no-cache-dir --break-system-packages \
       pyyaml==6.0.2 \
       jinja2==3.1.4 \
       colorama==0.4.6 \
-      tqdm==4.67.1
+      tqdm==4.67.1 \
+      python-docx==1.1.2 \
+      typing_extensions==4.12.2 \
+    && python3 -I -c 'import docx'
 # Node 22 from the official nodejs.org tarball: bookworm's apt nodejs is 18,
 # Playwright requires >=20, and 20 is end-of-life. 22 matches the CI and release
 # workflows. Verified against a digest pinned here rather than against the fetched

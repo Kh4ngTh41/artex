@@ -123,7 +123,7 @@ func readTurn(ctx context.Context, p *proc, usageSeen map[string]bool, yield fun
 		if err != nil {
 			if errors.Is(err, errExited) {
 				text, _ := p.failure()
-				return nil, classifyFailure(text)
+				return nil, ClassifyFailure(text)
 			}
 			return nil, err
 		}
@@ -134,7 +134,7 @@ func readTurn(ctx context.Context, p *proc, usageSeen map[string]bool, yield fun
 			if !ln.IsError && strings.TrimSpace(text) == "" {
 				text = "the run ended without a model reply"
 			}
-			return nil, classifyFailure(text)
+			return nil, ClassifyFailure(text)
 		case "assistant":
 			if ln.ParentToolUseID != nil && *ln.ParentToolUseID != "" {
 				continue

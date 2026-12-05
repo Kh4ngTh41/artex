@@ -39,10 +39,11 @@ var (
 	resetUnsafe = regexp.MustCompile(`[^A-Za-z0-9 :/().,+\-]`)
 )
 
-// classifyFailure turns the CLI's failure text into an error. The raw text is
+// ClassifyFailure turns the CLI's failure text (result line or stderr) into
+// an *Error. Exported for the agent package's tests. The raw text is
 // never placed in a quota error: CLI wording such as "rate limit" would make
 // agent.IsQuotaExhaustedMessage reject it.
-func classifyFailure(text string) error {
+func ClassifyFailure(text string) error {
 	low := strings.ToLower(text)
 	for _, m := range quotaMarkers {
 		if strings.Contains(low, m) {

@@ -83,14 +83,10 @@ func Default() *Manager { return defaultManager.Load() }
 // Close kills every process. Later requests fail.
 func (m *Manager) Close() {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.closed = true
-	ss := m.sessions
-	m.sessions = nil
-	m.mu.Unlock()
-	for _, s := range ss {
-		if s.proc != nil {
-			s.proc.kill()
-		}
+	for len(m.sessions) > 0 {
+		m.dropLocked(m.sessions[0])
 	}
 }
 

@@ -590,13 +590,13 @@ func TestClassifyFailure(t *testing.T) {
 		{`API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}`, false, true},
 		{"API Error: 529 Overloaded", false, false},
 	} {
-		err := classifyFailure(c.text)
+		err := ClassifyFailure(c.text)
 		var e *Error
 		if !errors.As(err, &e) || e.Quota != c.quota || e.Auth != c.auth {
 			t.Errorf("%q → %v (%+v)", c.text, err, e)
 		}
 	}
-	if got := classifyFailure("5-hour limit reached ∙ resets 3pm (Europe/Paris)").Error(); !strings.Contains(got, "resets 3pm (Europe/Paris)") {
+	if got := ClassifyFailure("5-hour limit reached ∙ resets 3pm (Europe/Paris)").Error(); !strings.Contains(got, "resets 3pm (Europe/Paris)") {
 		t.Errorf("reset kept: %q", got)
 	}
 }

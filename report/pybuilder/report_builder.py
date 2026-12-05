@@ -821,7 +821,7 @@ def build_vuln(doc, v, meta):
         add_body_text(doc, para)
     # 2. URL
     add_paragraph(doc, L(meta, "sub_url"), font=UI_FONT, size_pt=11, bold=True, space_before=6, space_after=2)
-    add_body_text(doc, v.get('url') or v.get('target') or '')
+    add_body_text(doc, v.get('url') or v.get('target') or L(meta, "none"))
     # 3. module
     add_paragraph(doc, L(meta, "sub_module"), font=UI_FONT, size_pt=11, bold=True, space_before=6, space_after=2)
     add_body_text(doc, v.get('module') or L(meta, "none"))

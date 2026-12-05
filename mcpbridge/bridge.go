@@ -56,6 +56,45 @@ type Binding struct {
 	WorkDir   string
 	OutputDir string
 	Env       []string
+	// Held, when set, switches the binding to held mode (the claude-code LLM
+	// provider, docs/claude-code-provider.md §3.3): tools/list serves
+	// Held.Tools, and tools/call executes nothing. It hands the call to
+	// Held.Call, which blocks until the provider supplies the result that norma
+	// produced by running the tool itself. No approval is required: the CLI has
+	// no built-in tools on this path, and norma gates every call when it runs
+	// it. Tools and Hooks are ignored in held mode.
+	Held *Held
+}
+
+// Held describes a held-mode binding.
+type Held struct {
+	Tools []HeldTool
+	// Call receives every tools/call. ctx is the HTTP request context: it ends
+	// when the CLI drops the connection. toolUseID is the CLI's
+	// _meta["claudecode/toolUseId"] when present, "" otherwise.
+	Call func(ctx context.Context, name string, input json.RawMessage, toolUseID string) HeldResult
+}
+
+// HeldTool is one tool schema served by tools/list in held mode.
+type HeldTool struct {
+	Name        string
+	Description string
+	InputSchema map[string]any
+}
+
+// HeldResult is the MCP result of a held call.
+type HeldResult struct {
+	Content []HeldContent
+	IsError bool
+}
+
+// HeldContent is one MCP content item: Type "text" uses Text; Type "image"
+// uses Data (base64) and MimeType.
+type HeldContent struct {
+	Type     string
+	Text     string
+	Data     string
+	MimeType string
 }
 
 type approval struct {

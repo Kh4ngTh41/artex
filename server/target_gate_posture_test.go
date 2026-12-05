@@ -64,6 +64,12 @@ func TestTargetGatePostureDatabaseFailureIsUnavailable(t *testing.T) {
 	}
 	key := []byte("0123456789abcdef0123456789abcdef")
 	s := &Server{m: &Manager{pg: &db.DB{DB: sqlDB}}, jwtKey: key}
+	// The session was resolved just before the database failed: the access
+	// cache still holds the built-in admin, so the request reaches the posture
+	// query (sessions themselves are rejected once the cache expires).
+	now := time.Now()
+	s.accessCache.adminID, s.accessCache.adminAt = 1, now
+	s.accessCache.entries = map[int64]accessEntry{1: {acc: &db.Access{User: db.User{ID: 1, Username: "ARTEX"}, Admin: true}, at: now}}
 	token, err := signJWT(key)
 	if err != nil {
 		t.Fatal(err)

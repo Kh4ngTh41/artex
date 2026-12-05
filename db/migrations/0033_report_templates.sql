@@ -1,5 +1,6 @@
--- Deliverable .docx reports (docs/antifox-port.md §2), ported from AntiFox
--- (AGPL-3.0), db/report_store.go, onto ARTEX's own finding data.
+-- Ported from AntiFox (AGPL-3.0), db/report_store.go
+-- Deliverable .docx reports (docs/antifox-port.md §2), on ARTEX's own finding
+-- data rather than AntiFox's tables.
 --
 -- report_templates holds the reusable cover/organisation settings: who issues
 -- the report, the default client, the logo, the people listed in the

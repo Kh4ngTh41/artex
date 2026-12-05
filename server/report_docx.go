@@ -54,7 +54,9 @@ var reportGenSem = make(chan struct{}, 2)
 var reportJobs sync.WaitGroup
 
 const (
-	reportGenTimeout   = 20 * time.Minute
+	reportQueueTimeout = 30 * time.Minute // waiting for a generation slot
+	reportNarrTimeout  = 15 * time.Minute // all narrative calls of one report
+	reportRenderBudget = 5 * time.Minute  // reading findings and rendering
 	reportMaxFindings  = 300
 	reportReqBodyLimit = 4096 // request body bytes shown per traffic step
 	reportRespLimit    = 2048 // response body bytes shown per traffic step
@@ -662,15 +664,21 @@ func (s *Server) generateTaskReport(id int64) {
 	if base == nil {
 		base = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(base, reportGenTimeout)
-	defer cancel()
+	// Separate deadlines for the queue, the narrative and the render: a slow
+	// model degrades to warnings and recorded text instead of leaving the
+	// render a dead context after the model calls were spent.
+	qctx, qcancel := context.WithTimeout(base, reportQueueTimeout)
 	select {
 	case reportGenSem <- struct{}{}:
+		qcancel()
 		defer func() { <-reportGenSem }()
-	case <-ctx.Done():
-		fail("report generation was cancelled")
+	case <-qctx.Done():
+		qcancel()
+		fail("report generation was cancelled while waiting for a free slot")
 		return
 	}
+	ctx, cancel := context.WithTimeout(base, reportRenderBudget)
+	defer cancel()
 
 	rep, err := pg.GetTaskReport(id)
 	if err != nil || rep == nil {
@@ -701,9 +709,11 @@ func (s *Server) generateTaskReport(id int64) {
 			warnings = append(warnings, db.ReportWarning{Message: "no usable LLM profile: the AI narrative was skipped and the recorded text is used"})
 		} else {
 			var nw []db.ReportWarning
-			narratives, nw = report.NarrateAll(ctx, complete, report.NarrativeOptions{
+			nctx, ncancel := context.WithTimeout(base, reportNarrTimeout)
+			narratives, nw = report.NarrateAll(nctx, complete, report.NarrativeOptions{
 				Locale: rep.Locale, CVSSVersion: rep.Settings.CVSSVersion, Issuer: rep.Settings.Issuer,
 			}, keep)
+			ncancel()
 			warnings = append(warnings, nw...)
 		}
 	}
@@ -721,7 +731,9 @@ func (s *Server) generateTaskReport(id int64) {
 			logo = nil
 		}
 	}
-	data, err := reportRender(ctx, python, doc, logo, logoMime)
+	rctx, rcancel := context.WithTimeout(base, reportRenderBudget)
+	defer rcancel()
+	data, err := reportRender(rctx, python, doc, logo, logoMime)
 	if err != nil {
 		fail(err.Error())
 		return

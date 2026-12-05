@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -112,7 +113,10 @@ type Engine struct {
 	// quiet-mode (#79): open-goal fingerprint recorded at the end of the last
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
-	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
+	goalFP sync.Map // taskID -> string (sorted open-goal ids joined)
+	// Heartbeat skip (docs/planner-heartbeat-quiet.md): graph fingerprint after
+	// the last real round and the count of heartbeats skipped since.
+	hbQuiet      sync.Map // taskID -> heartbeatQuiet
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
@@ -407,6 +411,7 @@ func (e *Engine) StopTask(taskID string) {
 
 	e.started.Delete(taskID)
 	e.lastAct.Delete(taskID)
+	e.hbQuiet.Delete(taskID)
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
@@ -1042,6 +1047,68 @@ func (e *Engine) quietSkipEdge(t *Task) bool {
 	return err == nil && active
 }
 
+// heartbeatQuiet is one task's heartbeat-skip state; only its planner loop
+// goroutine writes it.
+type heartbeatQuiet struct {
+	fp    string // PlanningFingerprint after the last real round
+	skips int    // heartbeats skipped since that round
+}
+
+// defaultPlanHeartbeatMaxSkips caps consecutive skipped heartbeats, so a busy
+// but off-track worker is still reviewed every (cap + 1) intervals.
+const defaultPlanHeartbeatMaxSkips = 2
+
+// planHeartbeatMaxSkips reads ARTEX_PLAN_HEARTBEAT_MAX_SKIPS (0 = never skip).
+func planHeartbeatMaxSkips() int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ARTEX_PLAN_HEARTBEAT_MAX_SKIPS"))); err == nil && v >= 0 {
+		return v
+	}
+	return defaultPlanHeartbeatMaxSkips
+}
+
+// quietSkipHeartbeat reports whether a heartbeat round can be dropped: the
+// planner-relevant graph is unchanged since the last real round, work is in
+// flight, no running intent has been quiet for a whole interval, and fewer than
+// the cap were skipped in a row. A skip is counted here. Any store error plans.
+// See docs/planner-heartbeat-quiet.md.
+func (e *Engine) quietSkipHeartbeat(t *Task, interval time.Duration, maxSkips int) bool {
+	if maxSkips <= 0 {
+		return false
+	}
+	v, ok := e.hbQuiet.Load(t.ID)
+	if !ok {
+		return false
+	}
+	st := v.(heartbeatQuiet)
+	if st.skips >= maxSkips {
+		return false
+	}
+	fp, err := t.Store.PlanningFingerprint()
+	if err != nil || fp != st.fp {
+		return false
+	}
+	if active, err := t.Store.HasRunnableOrRunningIntent(); err != nil || !active {
+		return false
+	}
+	if quiet, err := t.Store.CountQuietRunningIntents(interval); err != nil || quiet > 0 {
+		return false
+	}
+	st.skips++
+	e.hbQuiet.Store(t.ID, st)
+	return true
+}
+
+// recordPlanningRound stores the post-round fingerprint and resets the skip
+// count; without a fingerprint the next heartbeat plans.
+func (e *Engine) recordPlanningRound(t *Task) {
+	fp, err := t.Store.PlanningFingerprint()
+	if err != nil {
+		e.hbQuiet.Delete(t.ID)
+		return
+	}
+	e.hbQuiet.Store(t.ID, heartbeatQuiet{fp: fp})
+}
+
 // plannerGateContext tags a planning round's context for the target gate: the
 // task, the "planner" lane (so an approval request raised from the round shows
 // inline in the planner transcript) and the approval scope. wait bounds how long
@@ -1060,6 +1127,7 @@ func (e *Engine) plannerGateContext(ctx context.Context, t *Task, wait time.Dura
 
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	interval := plannerHeartbeatInterval(t)
+	maxSkips := planHeartbeatMaxSkips()
 	// Heartbeat deadlines are independent of edge traffic. Quiet-mode skips
 	// cannot keep postponing the periodic supervision of an otherwise idle task.
 	heartbeat := time.NewTicker(interval)
@@ -1169,6 +1237,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
 			return
 		}
+		// Heartbeat skip: a patrol with nothing new to look at while every
+		// running intent is still producing activity. Triggers are kept and
+		// lastRoundEnd does not move.
+		if src == "heartbeat" && t.PlanQuietMode && e.quietSkipHeartbeat(t, interval, maxSkips) {
+			st, _ := e.hbQuiet.Load(t.ID)
+			log.Printf("[planner] task %s quiet: heartbeat skipped (%d/%d), graph unchanged and workers active", t.ID, st.(heartbeatQuiet).skips, maxSkips)
+			return
+		}
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
@@ -1231,6 +1307,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if fp, err := t.Store.OpenGoalFingerprint(); err == nil {
 			e.goalFP.Store(t.ID, fp)
 		}
+		e.recordPlanningRound(t)
 		if e.budgetBlocksPlan(t.ID) {
 			t.Notify() // this round crossed the budget: settle on the next round, not at the next heartbeat
 		}

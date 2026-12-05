@@ -2,6 +2,7 @@ package server
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -124,5 +125,115 @@ func TestPlannerQuietModeToggleMidRun(t *testing.T) {
 	live, _ = m.Task(created.ID)
 	if !live.PlanQuietMode {
 		t.Fatal("toggle back on failed")
+	}
+}
+
+// Heartbeat skip (docs/planner-heartbeat-quiet.md): a patrol is dropped only
+// while the planner-relevant graph is unchanged, work is in flight, every
+// running intent has recent activity, and the consecutive-skip cap is not hit.
+func TestPlannerQuietSkipHeartbeat(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	created, err := m.CreateTaskWithOptions("heartbeat-skip probe", "probe goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(created.ID, DeleteTaskOptions{}) })
+	tt, ok := m.Task(created.ID)
+	if !ok {
+		t.Fatal("task not found after creation")
+	}
+	store := tt.Store
+	e := NewEngine(m)
+	const hour = time.Hour
+
+	if _, err := store.AddGoal(map[string]any{"summary": "g1"}, "seed"); err != nil {
+		t.Fatal(err)
+	}
+	iid, err := store.AddIntent(map[string]any{"summary": "i1"}, 0, nil, "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := store.ClaimIntent(iid, "worker-1"); err != nil || !claimed {
+		t.Fatalf("claim: %v %v", claimed, err)
+	}
+	if _, err := store.AppendActivity(db.Activity{NodeID: &iid, Worker: "worker-1", Kind: "text", Summary: "working"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("no stored fingerprint (no real round yet) must plan")
+	}
+	e.recordPlanningRound(tt)
+	if e.quietSkipHeartbeat(tt, hour, 0) {
+		t.Fatal("max skips 0 must turn the skip off")
+	}
+	if !e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("unchanged graph + active worker must skip the heartbeat")
+	}
+	if !e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("second heartbeat within the cap must skip")
+	}
+	if e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("the cap must force a real round")
+	}
+
+	// A real round resets the counter.
+	e.recordPlanningRound(tt)
+	if !e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("a real round must reset the skip counter")
+	}
+
+	// Facts do not change the planner fingerprint (consumed when the intent ends).
+	e.recordPlanningRound(tt)
+	if _, err := store.AddNode("fact", map[string]any{"summary": "f"}, 0, "confirmed", "worker-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("a new fact alone must not force a round")
+	}
+
+	// A finding does.
+	e.recordPlanningRound(tt)
+	if _, err := store.AddNode("finding", map[string]any{"summary": "x"}, 0, "confirmed", "worker-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("a new finding must plan")
+	}
+
+	// A running intent quiet for the whole interval must plan.
+	e.recordPlanningRound(tt)
+	time.Sleep(20 * time.Millisecond)
+	if e.quietSkipHeartbeat(tt, 10*time.Millisecond, 2) {
+		t.Fatal("a stalled running intent must plan")
+	}
+
+	// An intent state change must plan.
+	e.recordPlanningRound(tt)
+	iid2, err := store.AddIntent(map[string]any{"summary": "i2"}, 0, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("a new intent must plan")
+	}
+
+	// Nothing in flight must plan (stalled-exploration prompt).
+	for _, id := range []int64{iid, iid2} {
+		if err := store.SetIntentState(id, "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.recordPlanningRound(tt)
+	if e.quietSkipHeartbeat(tt, hour, 2) {
+		t.Fatal("no runnable or running intent must plan")
 	}
 }

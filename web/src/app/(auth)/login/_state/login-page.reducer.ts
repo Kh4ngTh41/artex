@@ -1,7 +1,11 @@
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 
 export type LoginForm = {
+  username: string;
   password: string;
+  // Set when the account must choose a new password before it can sign in.
+  newPassword: string;
+  confirmPassword: string;
   agreed: boolean;
 };
 
@@ -14,6 +18,7 @@ export type LoginStatus = {
   checking: boolean;
   submitting: boolean;
   error: string;
+  mustChange: boolean;
 };
 
 export type LoginPageState = {
@@ -31,12 +36,13 @@ export type LoginPageAction =
   | { type: "validationFailed"; error: string }
   | { type: "submitStarted" }
   | { type: "submitFailed"; error: string }
-  | { type: "submitFinished" };
+  | { type: "submitFinished" }
+  | { type: "mustChangePassword" };
 
 export const initialLoginPageState: LoginPageState = {
-  form: { password: "", agreed: false },
+  form: { username: "ARTEX", password: "", newPassword: "", confirmPassword: "", agreed: false },
   terms: { open: false, readToEnd: false },
-  status: { checking: true, submitting: false, error: "" },
+  status: { checking: true, submitting: false, error: "", mustChange: false },
 };
 
 function withStatus(state: LoginPageState, patch: Partial<LoginStatus>): LoginPageState {
@@ -61,5 +67,7 @@ export function loginPageReducer(state: LoginPageState, action: LoginPageAction)
       return withStatus(state, { submitting: true, error: "" });
     case "submitFinished":
       return withStatus(state, { submitting: false });
+    case "mustChangePassword":
+      return withStatus(state, { mustChange: true, checking: false, error: "" });
   }
 }

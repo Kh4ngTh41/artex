@@ -69,6 +69,7 @@ import type {
   LLMRetryPolicy,
   LLMTask,
   MCPServer,
+  MCPStat,
   MCPTool,
   MissingSkill,
   ModelTokenStat,
@@ -1357,6 +1358,7 @@ export const api = {
   saveMcpServer: (m: Partial<MCPServer>) => post<{ id: number }>("/mcp", m),
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
+  mcpStats: () => get<{ servers: MCPStat[] }>("/mcp/stats").then((r) => arr(r.servers)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
 
   // ---- asset sync (ScopeSentry data source) ----

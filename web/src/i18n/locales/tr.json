@@ -2818,5 +2818,10 @@
   "Advisor model": "Danışman model",
   "None (no advisor)": "Yok (danışman yok)",
   "advisor: {name}": "danışman: {name}",
-  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Ajanın büyük adımlardan önce, takıldığında ve bitirmeden önce danıştığı daha güçlü bir model. Her danışma ek token harcar. Claude Code worker için danışman, en az ana model kadar yetenekli bir Anthropic profili olmalıdır."
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Ajanın büyük adımlardan önce, takıldığında ve bitirmeden önce danıştığı daha güçlü bir model. Her danışma ek token harcar. Claude Code worker için danışman, en az ana model kadar yetenekli bir Anthropic profili olmalıdır.",
+  "Usage": "Kullanım",
+  "{count} calls · last call {time}": "{count} çağrı · son çağrı {time}",
+  "No calls recorded yet": "Henüz kayıtlı çağrı yok",
+  "Calls per tool": "Araç başına çağrılar",
+  "Calls per agent": "Ajan başına çağrılar"
 }

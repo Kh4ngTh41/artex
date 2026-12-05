@@ -1350,6 +1350,15 @@ export interface MCPTool {
   description: string;
 }
 
+/** Per-server MCP invocation counters (GET /api/mcp/stats). */
+export interface MCPStat {
+  server_name: string;
+  calls: number;
+  last_at?: string;
+  by_tool: Record<string, number>;
+  by_agent: Record<string, number>;
+}
+
 // ---- Skills ----
 // Fields align with the agentskills.io open specification.
 // description covers both "what the skill does" and "when to use it".

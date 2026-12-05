@@ -2818,5 +2818,10 @@
   "Advisor model": "顾问模型",
   "None (no advisor)": "无（不使用顾问）",
   "advisor: {name}": "顾问：{name}",
-  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "智能体在执行重要步骤前、遇到困难时以及结束前咨询的更强模型。每次咨询都会额外消耗 token。对于 Claude Code worker，顾问必须是能力不低于主模型的 Anthropic 配置。"
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "智能体在执行重要步骤前、遇到困难时以及结束前咨询的更强模型。每次咨询都会额外消耗 token。对于 Claude Code worker，顾问必须是能力不低于主模型的 Anthropic 配置。",
+  "Usage": "使用情况",
+  "{count} calls · last call {time}": "{count} 次调用 · 最近调用 {time}",
+  "No calls recorded yet": "暂无调用记录",
+  "Calls per tool": "每个工具的调用次数",
+  "Calls per agent": "每个智能体的调用次数"
 }

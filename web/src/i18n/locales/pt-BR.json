@@ -2818,5 +2818,22 @@
   "Advisor model": "Modelo conselheiro",
   "None (no advisor)": "Nenhum (sem conselheiro)",
   "advisor: {name}": "conselheiro: {name}",
-  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Um modelo mais forte que o agente consulta antes de passos grandes, quando trava e antes de concluir. Cada consulta custa tokens extras. Para o worker Claude Code, o conselheiro precisa ser um perfil Anthropic pelo menos tão capaz quanto o modelo principal."
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Um modelo mais forte que o agente consulta antes de passos grandes, quando trava e antes de concluir. Cada consulta custa tokens extras. Para o worker Claude Code, o conselheiro precisa ser um perfil Anthropic pelo menos tão capaz quanto o modelo principal.",
+  "Project documents": "Documentos do projeto",
+  "Project documents (optional)": "Documentos do projeto (opcional)",
+  "Authorization letter, scope, scoring rules or credentials. The extracted text is given to the planner and workers (capped in size) and sent to the configured LLM provider; credentials documents are stored encrypted and read by workers only on request.": "Carta de autorização, escopo, regras de pontuação ou credenciais. O texto extraído é entregue ao planejador e aos workers (com tamanho limitado) e enviado ao provedor de LLM configurado; documentos de credenciais são armazenados criptografados e lidos pelos workers somente sob demanda.",
+  "Authorization letters, scope, scoring rules and credentials for this task. Their text is given to the planner and workers (capped in size); credentials documents are stored encrypted and read by workers only on request.": "Cartas de autorização, escopo, regras de pontuação e credenciais desta tarefa. O texto é entregue ao planejador e aos workers (com tamanho limitado); documentos de credenciais são armazenados criptografados e lidos pelos workers somente sob demanda.",
+  "Authorization": "Autorização",
+  "Scope": "Escopo",
+  "Scoring rules": "Regras de pontuação",
+  "Document kind": "Tipo de documento",
+  "Upload documents": "Enviar documentos",
+  ".md .txt .csv .json .yaml .docx .pdf, up to 10 MB each, 20 per task": ".md .txt .csv .json .yaml .docx .pdf, até 10 MB cada, 20 por tarefa",
+  "{size}, {chars} characters": "{size}, {chars} caracteres",
+  "cut to the first 256 KB of text": "cortado aos primeiros 256 KB de texto",
+  "Delete document": "Excluir documento",
+  "Stored encrypted. Not shown in prompts: workers read it on request.": "Armazenado criptografado. Fora dos prompts: os workers o leem sob demanda.",
+  "PDF text is extracted best-effort (simple fonts only); check the preview, and upload a .txt or .md copy if text is missing.": "O texto de PDF é extraído na medida do possível (apenas fontes simples); confira a prévia e envie uma cópia .txt ou .md se faltar texto.",
+  "No project documents": "Nenhum documento do projeto",
+  "Upload documents below, or attach them when creating the task.": "Envie documentos abaixo ou anexe-os ao criar a tarefa."
 }

@@ -2818,5 +2818,22 @@
   "Advisor model": "Model cố vấn",
   "None (no advisor)": "Không (không dùng cố vấn)",
   "advisor: {name}": "cố vấn: {name}",
-  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Model mạnh hơn mà agent hỏi ý kiến trước các bước lớn, khi bị kẹt và trước khi kết thúc. Mỗi lần hỏi tốn thêm token. Với Claude Code worker, cố vấn phải là profile Anthropic có năng lực ít nhất bằng model chính."
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "Model mạnh hơn mà agent hỏi ý kiến trước các bước lớn, khi bị kẹt và trước khi kết thúc. Mỗi lần hỏi tốn thêm token. Với Claude Code worker, cố vấn phải là profile Anthropic có năng lực ít nhất bằng model chính.",
+  "Project documents": "Tài liệu dự án",
+  "Project documents (optional)": "Tài liệu dự án (không bắt buộc)",
+  "Authorization letter, scope, scoring rules or credentials. The extracted text is given to the planner and workers (capped in size) and sent to the configured LLM provider; credentials documents are stored encrypted and read by workers only on request.": "Thư ủy quyền, phạm vi, quy tắc chấm điểm hoặc thông tin đăng nhập. Văn bản trích xuất được cung cấp cho planner và worker (giới hạn kích thước) và gửi tới nhà cung cấp LLM đã cấu hình; tài liệu thông tin đăng nhập được lưu mã hóa và worker chỉ đọc khi cần.",
+  "Authorization letters, scope, scoring rules and credentials for this task. Their text is given to the planner and workers (capped in size); credentials documents are stored encrypted and read by workers only on request.": "Thư ủy quyền, phạm vi, quy tắc chấm điểm và thông tin đăng nhập của tác vụ này. Văn bản của chúng được cung cấp cho planner và worker (giới hạn kích thước); tài liệu thông tin đăng nhập được lưu mã hóa và worker chỉ đọc khi cần.",
+  "Authorization": "Ủy quyền",
+  "Scope": "Phạm vi",
+  "Scoring rules": "Quy tắc chấm điểm",
+  "Document kind": "Loại tài liệu",
+  "Upload documents": "Tải lên tài liệu",
+  ".md .txt .csv .json .yaml .docx .pdf, up to 10 MB each, 20 per task": ".md .txt .csv .json .yaml .docx .pdf, tối đa 10 MB mỗi tệp, 20 tệp mỗi tác vụ",
+  "{size}, {chars} characters": "{size}, {chars} ký tự",
+  "cut to the first 256 KB of text": "cắt còn 256 KB văn bản đầu tiên",
+  "Delete document": "Xóa tài liệu",
+  "Stored encrypted. Not shown in prompts: workers read it on request.": "Được lưu mã hóa. Không đưa vào prompt: worker đọc khi cần.",
+  "PDF text is extracted best-effort (simple fonts only); check the preview, and upload a .txt or .md copy if text is missing.": "Văn bản PDF được trích xuất ở mức tốt nhất có thể (chỉ phông chữ đơn giản); hãy kiểm tra bản xem trước và tải lên bản .txt hoặc .md nếu thiếu văn bản.",
+  "No project documents": "Chưa có tài liệu dự án",
+  "Upload documents below, or attach them when creating the task.": "Tải tài liệu lên bên dưới, hoặc đính kèm khi tạo tác vụ."
 }

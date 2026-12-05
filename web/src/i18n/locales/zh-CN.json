@@ -2818,5 +2818,22 @@
   "Advisor model": "顾问模型",
   "None (no advisor)": "无（不使用顾问）",
   "advisor: {name}": "顾问：{name}",
-  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "智能体在执行重要步骤前、遇到困难时以及结束前咨询的更强模型。每次咨询都会额外消耗 token。对于 Claude Code worker，顾问必须是能力不低于主模型的 Anthropic 配置。"
+  "A stronger model the agent consults before big steps, when stuck, and before finishing. Costs extra tokens per consultation. For the Claude Code worker the advisor must be an Anthropic profile at least as capable as the main model.": "智能体在执行重要步骤前、遇到困难时以及结束前咨询的更强模型。每次咨询都会额外消耗 token。对于 Claude Code worker，顾问必须是能力不低于主模型的 Anthropic 配置。",
+  "Project documents": "项目文档",
+  "Project documents (optional)": "项目文档（可选）",
+  "Authorization letter, scope, scoring rules or credentials. The extracted text is given to the planner and workers (capped in size) and sent to the configured LLM provider; credentials documents are stored encrypted and read by workers only on request.": "授权书、测试范围、评分规则或凭据。提取的文本会提供给规划器和执行者（有大小上限），并发送给所配置的 LLM 服务商；凭据文档加密存储，仅在执行者需要时读取。",
+  "Authorization letters, scope, scoring rules and credentials for this task. Their text is given to the planner and workers (capped in size); credentials documents are stored encrypted and read by workers only on request.": "本任务的授权书、测试范围、评分规则和凭据。其文本会提供给规划器和执行者（有大小上限）；凭据文档加密存储，仅在执行者需要时读取。",
+  "Authorization": "授权",
+  "Scope": "测试范围",
+  "Scoring rules": "评分规则",
+  "Document kind": "文档类型",
+  "Upload documents": "上传文档",
+  ".md .txt .csv .json .yaml .docx .pdf, up to 10 MB each, 20 per task": ".md .txt .csv .json .yaml .docx .pdf，每个最大 10 MB，每个任务最多 20 个",
+  "{size}, {chars} characters": "{size}，{chars} 个字符",
+  "cut to the first 256 KB of text": "已截断为前 256 KB 文本",
+  "Delete document": "删除文档",
+  "Stored encrypted. Not shown in prompts: workers read it on request.": "加密存储。不写入提示词：执行者按需读取。",
+  "PDF text is extracted best-effort (simple fonts only); check the preview, and upload a .txt or .md copy if text is missing.": "PDF 文本为尽力提取（仅支持简单字体）；请检查预览，如文本缺失请上传 .txt 或 .md 副本。",
+  "No project documents": "暂无项目文档",
+  "Upload documents below, or attach them when creating the task.": "在下方上传文档，或在创建任务时附加。"
 }

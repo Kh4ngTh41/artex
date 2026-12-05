@@ -76,6 +76,8 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  ProjectDoc,
+  ProjectDocKind,
   PromptVar,
   PromptVersion,
   SessionTokenUsage,
@@ -195,6 +197,30 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
 // openSSE sends Authorization on both same-origin and direct development streams;
 // a reusable session token never becomes part of the URL.
+// uploadForm posts a multipart form and surfaces the backend error text.
+async function uploadForm<T>(path: string, fd: FormData, mock: () => T): Promise<T> {
+  if (MOCK) return mock();
+  const r = await apiFetch(path, { method: "POST", body: fd });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body?.error || t("Upload failed ({status})", { status: r.status }));
+  return body as T;
+}
+
+function mockProjectDoc(file: File, kind: ProjectDocKind): ProjectDoc {
+  return {
+    id: Date.now(),
+    name: file.name.replace(/\.[^.]+$/, ""),
+    kind,
+    file_ext: file.name.slice(file.name.lastIndexOf(".")).toLowerCase(),
+    size_bytes: file.size,
+    chars: file.size,
+    truncated: false,
+    extract_note: "",
+    preview: kind === "credentials" ? "" : "(demo) extracted text preview",
+    created_at: new Date().toISOString(),
+  };
+}
+
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return `# ARTEX Penetration Test Report — Acme Corp
@@ -330,6 +356,7 @@ export const api = {
     coverageEnabled?: boolean;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
+    projectDocDraftId?: string;
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
   }) =>
     post<Task>("/tasks", {
@@ -347,6 +374,7 @@ export const api = {
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
+      project_doc_draft_id: input.projectDocDraftId ?? undefined, // documents uploaded in the dialog, bound before launch
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
@@ -359,6 +387,26 @@ export const api = {
   addTaskCredential: (id: string, input: TaskCredentialInput) =>
     post<TaskCredential>(`/tasks/${id}/credentials`, input),
   deleteTaskCredential: (id: string, cid: number) => del(`/tasks/${id}/credentials/${cid}`),
+  // Project documents: staged in a draft from the new-task dialog, or attached to a task.
+  uploadDraftProjectDoc: (file: File, kind: ProjectDocKind, draftId?: string) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("kind", kind);
+    if (draftId) fd.append("draft_id", draftId);
+    return uploadForm<{ draft_id: string; doc: ProjectDoc }>("/project-doc-drafts", fd, () => ({
+      draft_id: draftId ?? "draft_000000000000000000000000",
+      doc: mockProjectDoc(file, kind),
+    }));
+  },
+  deleteDraftProjectDoc: (draftId: string, docId: number) => del(`/project-doc-drafts/${draftId}/${docId}`),
+  taskProjectDocs: (id: string) => get<ProjectDoc[]>(`/tasks/${id}/project-docs`).then((r) => arr(r)),
+  uploadTaskProjectDoc: (id: string, file: File, kind: ProjectDocKind) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("kind", kind);
+    return uploadForm<ProjectDoc>(`/tasks/${id}/project-docs`, fd, () => mockProjectDoc(file, kind));
+  },
+  deleteTaskProjectDoc: (id: string, docId: number) => del(`/tasks/${id}/project-docs/${docId}`),
   renameTaskCategory: (id: number, name: string) => patch<TaskCategory>(`/task-categories/${id}`, { name }),
   deleteTaskCategory: (id: number) => del<{ deleted: number }>(`/task-categories/${id}`),
   updateTaskCategory: (taskId: string, categoryId?: number) =>

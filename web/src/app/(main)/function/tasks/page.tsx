@@ -46,6 +46,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { ProjectDocList, ProjectDocUploader } from "@/components/project-docs";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -134,6 +135,7 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   LLMProfile,
+  ProjectDoc,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -3244,6 +3246,9 @@ function CreateTaskSheet({
   // targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
   const [targetGateMode, setTargetGateMode] = React.useState<"auto" | "on" | "off">("auto");
   const [credentials, setCredentials] = React.useState<TaskCredentialInput[]>([]); // test accounts declared at creation (#3); an empty password = the agent registers that account and records it
+  // Project documents: staged server-side under a draft id, bound to the task on create.
+  const [projectDocs, setProjectDocs] = React.useState<ProjectDoc[]>([]);
+  const projectDocDraftRef = React.useRef<string>("");
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const [uploading, setUploading] = React.useState(false);
   const [uploadCount, setUploadCount] = React.useState(0);
@@ -3323,6 +3328,7 @@ function CreateTaskSheet({
             note: c.note?.trim() ?? "",
           }))
           .filter((c) => c.domain !== "" && c.username !== ""),
+        projectDocDraftId: projectDocs.length > 0 ? projectDocDraftRef.current : undefined,
       });
       toast.success(t("Task created"));
       setName("");
@@ -3341,6 +3347,8 @@ function CreateTaskSheet({
       setInterceptRules([]);
       setTargetGateMode("auto");
       setCredentials([]);
+      setProjectDocs([]);
+      projectDocDraftRef.current = "";
       setUploadCount(0);
       draftIdRef.current = "";
       setOpen(false);
@@ -3586,6 +3594,37 @@ function CreateTaskSheet({
               <FieldDescription>
                 {t(
                   "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
+                )}
+              </FieldDescription>
+            </Field>
+
+            <Field>
+              <FieldLabel>{t("Project documents (optional)")}</FieldLabel>
+              <div className="grid gap-2">
+                <ProjectDocList
+                  docs={projectDocs}
+                  onDelete={(d) => {
+                    api
+                      .deleteDraftProjectDoc(projectDocDraftRef.current, d.id)
+                      .then(() => setProjectDocs((prev) => prev.filter((x) => x.id !== d.id)))
+                      .catch((e) => toast.error((e as Error).message));
+                  }}
+                />
+                <ProjectDocUploader
+                  onUpload={async (file, kind) => {
+                    try {
+                      const r = await api.uploadDraftProjectDoc(file, kind, projectDocDraftRef.current || undefined);
+                      projectDocDraftRef.current = r.draft_id;
+                      setProjectDocs((prev) => [...prev, r.doc]);
+                    } catch (e) {
+                      toast.error(`${file.name}: ${(e as Error).message}`);
+                    }
+                  }}
+                />
+              </div>
+              <FieldDescription>
+                {t(
+                  "Authorization letter, scope, scoring rules or credentials. The extracted text is given to the planner and workers (capped in size) and sent to the configured LLM provider; credentials documents are stored encrypted and read by workers only on request.",
                 )}
               </FieldDescription>
             </Field>

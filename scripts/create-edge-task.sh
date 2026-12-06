@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Creates the first, smallest Microsoft Edge bounty task in ARTEX: a local-only
-# lab + inventory of Edge-only internal pages (edge:// vs chrome://), with a
-# check that web content cannot reach them. No Microsoft service is touched;
-# the only network use is downloading the Edge .deb.
+# Creates a local-only Microsoft Edge bounty task in ARTEX.
+#   scripts/create-edge-task.sh 1   inventory of Edge-only internal pages (edge:// vs chrome://)
+#   scripts/create-edge-task.sh 2   hunt: Immersive Reader (read://) sanitization and origin spoofing
+# Edge is expected at /usr/bin/microsoft-edge-stable (apt install), Chrome at
+# /usr/bin/google-chrome. No Microsoft online service is touched.
 set -euo pipefail
 
+TASK="${1:-2}"
 URL="${ARTEX_URL:-http://127.0.0.1:8787}"
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
+command -v microsoft-edge-stable >/dev/null || { echo "microsoft-edge-stable not found: install Edge first" >&2; exit 1; }
 
 read -rsp "ARTEX admin password (user ARTEX): " PASS; echo
 LOGIN="$(python3 -c 'import json,sys; print(json.dumps({"username":"ARTEX","password":sys.argv[1]}))' "$PASS")"
@@ -16,20 +19,38 @@ TOKEN="$(curl -fsS -X POST "$URL/api/auth/login" -H 'Content-Type: application/j
   || { echo "login failed: check the password" >&2; exit 1; }
 [ -n "$TOKEN" ] || { echo "login failed: no token returned" >&2; exit 1; }
 
-BODY="$(python3 - <<'EOF'
-import json
-goal = """Local lab only, target http://127.0.0.1:18080/ and the Edge binary under ./edge-lab/ in the task workspace.
+BODY="$(python3 - "$TASK" <<'EOF'
+import json, sys
 
-1. Lab: download the latest Microsoft Edge Stable .deb for Linux from https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-stable/ and unpack it WITHOUT root (dpkg-deb -x) into ./edge-lab/. Record the exact Edge version. Use the installed /usr/bin/google-chrome as the Chrome baseline and record its version.
-2. Inventory: in headless mode with a throwaway profile (--user-data-dir in the workspace), list Edge's internal pages (edge://edge-urls and edge://about) and Chrome's (chrome://chrome-urls). Produce the list of internal pages that exist in Edge but not in Chrome.
-3. Reachability: serve a small local test page on 127.0.0.1:18080 that tries to open, frame, fetch and redirect to each Edge-only internal page (window.open, iframe, location, link click, fetch). Run it in Edge and in Chrome (for the Chrome equivalents) with Playwright or CDP and record which attempts are blocked.
+common = """
+Lab rules: Edge is /usr/bin/microsoft-edge-stable, the Chrome baseline is /usr/bin/google-chrome; record both exact versions first. Use a throwaway profile (--user-data-dir inside the task workspace) per run. Drive the browsers with Playwright (executable_path) or CDP; if a feature needs a headed browser, run it under xvfb-run. Serve test pages only on 127.0.0.1:18080 (python3 -m http.server or a tiny script). Default security settings only: no edge://flags, no disabled sandbox, no extra command-line switches that weaken security. No Microsoft online service, account, sync or Copilot may be used.
+Report a finding ONLY with: a minimal PoC page, exact numbered steps a human can repeat in a normal (headed) Edge Stable, the Edge and Chrome versions, and proof that it does not reproduce in Chrome. Everything else goes into a final notes summary, not a finding."""
 
-Success: a table of Edge-only internal pages with, for each, whether web content can reach it in Edge, and the same check in Chrome. Report a finding ONLY if web content reaches an Edge-only internal page (or data from it) while the Chrome equivalent is blocked, with a minimal PoC page and exact steps. No Microsoft online service, account or sync may be used; no edge://flags changes; default security settings only."""
-desc = "Edge bounty, step 1 (easiest): local Edge lab + inventory of Edge-only internal pages and whether web content can reach them, Edge vs Chrome."
+tasks = {
+"1": dict(
+  name="Edge bounty #1: Edge-only internal pages (local)",
+  desc="Edge bounty, step 1: inventory of Edge-only internal pages and whether web content can reach them, Edge vs Chrome.",
+  goal="""Local lab only, target http://127.0.0.1:18080/ and the installed Edge.
+1. List Edge's internal pages (edge://edge-urls, edge://about) and Chrome's (chrome://chrome-urls); produce the list of internal pages that exist in Edge but not in Chrome.
+2. Serve a test page on 127.0.0.1:18080 that tries to open, frame, fetch and redirect to each Edge-only internal page (window.open, iframe, location, link click, fetch) and run it in Edge and in Chrome for the Chrome equivalents; record which attempts are blocked.
+Success: a table of Edge-only internal pages with reachability from web content in Edge vs Chrome. A finding only if web content reaches an Edge-only internal page or its data while Chrome blocks the equivalent."""),
+"2": dict(
+  name="Edge bounty #2: Immersive Reader read:// (local)",
+  desc="Edge bounty hunt: Immersive Reader (read:// scheme, Edge-only) content sanitization, script execution and origin/URL spoofing.",
+  goal="""Local lab only, target http://127.0.0.1:18080/ rendered through Edge's Immersive Reader (read:// scheme, e.g. read://http_127.0.0.1_18080/?url=http://127.0.0.1:18080/article.html). Immersive Reader does not exist in Chrome, so any security bug in it is Edge-only.
+1. Confirm how a page enters Immersive Reader in this build (address-bar button / F9 / direct read:// URL) and what makes a page eligible (article-like markup). Build one eligible baseline article page.
+2. Script/HTML injection: serve article variants that carry hostile markup inside the readable content: script tags, inline event handlers, javascript: and data: links, SVG and MathML with scripts or foreignObject, srcdoc iframes, object/embed, form actions, meta refresh, base href, CSS (expressions, url(), @import), template/noscript tricks, mutation-XSS style nested markup, unusual encodings. For each, check in Immersive Reader whether any script runs in the read:// origin (alert hook, console, network beacon to 127.0.0.1:18080/beacon) and what the sanitized DOM keeps.
+3. Privilege of the read:// origin: if anything executes there, check what it can reach (other read:// pages, edge:// pages, cross-origin fetch, cookies/storage of the original site).
+4. Spoofing: check whether the URL/title/site name shown by the reader view (address bar, header, attribution) can be made to show a different origin than the page actually loaded (redirects, title/og:site_name/canonical/author metadata, very long or IDN hostnames, about:blank or data: tricks).
+Success: a table of each variant with result (sanitized / rendered / executed / spoofed). A finding only for script execution in read://, access from read:// to data it should not have, or a convincing origin spoof in the reader UI, with PoC."""),
+}
+t = tasks.get(sys.argv[1])
+if t is None:
+    sys.exit("unknown task number: use 1 or 2")
 print(json.dumps({
-  "name": "Edge bounty #1: Edge-only internal pages (local)",
-  "description": desc,
-  "goal": goal,
+  "name": t["name"],
+  "description": t["desc"],
+  "goal": t["goal"] + "\n" + common,
   "timeout_seconds": 5400,
   "seed_first_intent": True,
   "coverage_enabled": False,
@@ -39,7 +60,7 @@ EOF
 
 RESP="$(curl -sS -X POST "$URL/api/tasks" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$BODY")"
 ID="$(printf %s "$RESP" | python3 -c 'import json,sys
-try: d=json.load(sys.stdin); print(d.get("id") or d.get("task_id") or (d.get("task") or {}).get("id") or "")
+try: d=json.load(sys.stdin); print(d.get("id") or "")
 except Exception: print("")')"
 if [ -n "$ID" ]; then
   echo "[+] task created: $ID"

@@ -23,16 +23,16 @@ BODY="$(python3 - "$TASK" <<'EOF'
 import json, sys
 
 common = """
-Lab rules: Edge is /usr/bin/microsoft-edge-stable, the Chrome baseline is /usr/bin/google-chrome; record both exact versions first. Use a throwaway profile (--user-data-dir inside the task workspace) per run. Drive the browsers with Playwright (executable_path) or CDP; if a feature needs a headed browser, run it under xvfb-run. Serve test pages only on 127.0.0.1:18080 (python3 -m http.server or a tiny script). Default security settings only: no edge://flags, no disabled sandbox, no extra command-line switches that weaken security. No Microsoft online service, account, sync or Copilot may be used.
+Lab rules: Edge is /usr/bin/microsoft-edge-stable, the Chrome baseline is /usr/bin/google-chrome; record both exact versions first. Use a throwaway profile (--user-data-dir inside the task workspace) per run. Drive the browsers with Playwright (executable_path) or CDP; if a feature needs a headed browser, run it under xvfb-run. Serve test pages only on 127.0.0.1:18081 (python3 -m http.server or a tiny script). Default security settings only: no edge://flags, no disabled sandbox, no extra command-line switches that weaken security. No Microsoft online service, account, sync or Copilot may be used.
 Report a finding ONLY with: a minimal PoC page, exact numbered steps a human can repeat in a normal (headed) Edge Stable, the Edge and Chrome versions, and proof that it does not reproduce in Chrome. Everything else goes into a final notes summary, not a finding."""
 
 tasks = {
 "1": dict(
   name="Edge bounty #1: Edge-only internal pages (local)",
   desc="Edge bounty, step 1: inventory of Edge-only internal pages and whether web content can reach them, Edge vs Chrome.",
-  goal="""Local lab only, target http://127.0.0.1:18080/ and the installed Edge.
+  goal="""Local lab only, target http://127.0.0.1:18081/ and the installed Edge.
 1. List Edge's internal pages (edge://edge-urls, edge://about) and Chrome's (chrome://chrome-urls); produce the list of internal pages that exist in Edge but not in Chrome.
-2. Serve a test page on 127.0.0.1:18080 that tries to open, frame, fetch and redirect to each Edge-only internal page (window.open, iframe, location, link click, fetch) and run it in Edge and in Chrome for the Chrome equivalents; record which attempts are blocked.
+2. Serve a test page on 127.0.0.1:18081 that tries to open, frame, fetch and redirect to each Edge-only internal page (window.open, iframe, location, link click, fetch) and run it in Edge and in Chrome for the Chrome equivalents; record which attempts are blocked.
 Success: a table of Edge-only internal pages with reachability from web content in Edge vs Chrome. A finding only if web content reaches an Edge-only internal page or its data while Chrome blocks the equivalent."""),
 "2": dict(
   name="Edge bounty #2: Immersive Reader read:// (local)",

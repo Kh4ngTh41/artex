@@ -23,7 +23,7 @@ BODY="$(python3 - "$TASK" <<'EOF'
 import json, sys
 
 common = """
-Lab rules: Edge is /usr/bin/microsoft-edge-stable, the Chrome baseline is /usr/bin/google-chrome; record both exact versions first. Use a throwaway profile (--user-data-dir inside the task workspace) per run. Drive the browsers with Playwright (executable_path) or CDP; if a feature needs a headed browser, run it under xvfb-run. Serve test pages only on 127.0.0.1:18081 (python3 -m http.server or a tiny script). Default security settings only: no edge://flags, no disabled sandbox, no extra command-line switches that weaken security. No Microsoft online service, account, sync or Copilot may be used.
+Lab rules: Edge is /usr/bin/microsoft-edge-stable, the Chrome baseline is /usr/bin/google-chrome; record both exact versions first. Use a throwaway profile (--user-data-dir inside the task workspace) per run. Drive the browsers with Playwright (executable_path) or CDP; if a feature needs a headed browser, run it under xvfb-run. Serve test pages only on the 127.0.0.1 port named in the goal (python3 -m http.server or a tiny script). Default security settings only: no edge://flags, no disabled sandbox, no extra command-line switches that weaken security. No Microsoft online service, account, sync or Copilot may be used.
 Report a finding ONLY with: a minimal PoC page, exact numbered steps a human can repeat in a normal (headed) Edge Stable, the Edge and Chrome versions, and proof that it does not reproduce in Chrome. Everything else goes into a final notes summary, not a finding."""
 
 tasks = {

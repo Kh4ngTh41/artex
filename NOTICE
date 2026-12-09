@@ -7,3 +7,8 @@ under AGPL-3.0: report templates and docx report rendering, project document
 upload, RBAC and self-update, MCP call statistics, and several testing skills.
 Ported files carry a "Ported from AntiFox (AGPL-3.0), <path>" header.
 See docs/antifox-port.md.
+
+The offensive MCP catalog lists well-known third-party security MCP servers
+(ProjectDiscovery, nuclei, nmap, httpx/ffuf, PortSwigger Burp, Metasploit) as
+metadata only. No third-party binaries are bundled; entries install disabled and
+the operator reviews each upstream project before enabling it.

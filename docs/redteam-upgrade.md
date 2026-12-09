@@ -131,3 +131,9 @@ methodology source is quoted.
 Merge A, B, C onto `feat/redteam-mcp-skills`; resolve locale conflicts by union;
 map new routes in rbac_routes.go; run the full suite against a throwaway
 Postgres; rebuild `local/artex`; update docs; commit; push to the fork.
+
+### Part A implementation notes
+
+- `GET /api/mcp/catalog` returns `{"entries":[{id,name,description,homepage,transport,command,args[],url,env{KEY:""},risk_tier,requires_key,notes}],"installed_catalog_ids":["nmap",...]}`.
+- `POST /api/mcp/catalog/{id}/install` returns `{"id":<int>}`; 404 unknown id, 409 already installed (same catalog_id or name).
+- `POST /api/mcp` updates that omit `risk_tier`/`catalog_id` keep the stored values (old UI clients cannot wipe them).

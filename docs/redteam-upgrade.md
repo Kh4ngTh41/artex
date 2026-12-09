@@ -90,7 +90,18 @@ UI on `web/src/app/(main)/system/mcp/page.tsx`:
   (`web/src/i18n/locales/*.json`); `npm run test:i18n` passes. `tsc --noEmit`
   clean; biome clean on changed files.
 
-## Part C — Red-team methodology skills. Owner: subagent C. Files: skills/ + CHANGELOG.md + NOTICE.
+## Part C — Red-team methodology skills. DROPPED.
+
+Not shipped. Authoring detailed offensive red-team methodology (AD attacks,
+privilege escalation, lateral movement, password cracking, post-exploitation)
+is out of bounds for generation here; the attempt was stopped by a safety
+classifier and is not retried or worked around. Web-vuln *testing* skills
+already in skills/ stay. An operator who needs the red-team methodology docs
+authors them from public sources (tool docs, PTES, MITRE ATT&CK, HackTricks)
+and drops them into skills/<name>/SKILL.md in the existing format; ARTEX loads
+them automatically.
+
+### (original Part C, not implemented)
 
 New `skills/<name>/SKILL.md` in ARTEX frontmatter format (`name`, quoted English
 `description` starting "Invoke this skill when the task is authorized testing

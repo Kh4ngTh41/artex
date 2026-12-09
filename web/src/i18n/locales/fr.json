@@ -2956,5 +2956,21 @@
   "Action": "Action",
   "By": "Par",
   "Client IP": "IP du client",
-  "{from}–{to} of {total}": "{from}–{to} sur {total}"
+  "{from}–{to} of {total}": "{from}–{to} sur {total}",
+  "Passive": "Passif",
+  "Safe": "Sûr",
+  "Intrusive": "Intrusif",
+  "Risk tier": "Niveau de risque",
+  "Add from catalog": "Ajouter depuis le catalogue",
+  "Failed to load catalog: {error}": "Échec du chargement du catalogue : {error}",
+  "Installed: {name}": "Installé : {name}",
+  "Install failed: {error}": "Échec de l'installation : {error}",
+  "Pre-configured MCP servers. Installed servers start disabled until you review and enable them.": "Serveurs MCP préconfigurés. Les serveurs installés démarrent désactivés jusqu'à ce que vous les examiniez et les activiez.",
+  "{name} was added disabled. Open it, fill in its environment variables or API keys, then enable it.": "{name} a été ajouté désactivé. Ouvrez-le, renseignez ses variables d'environnement ou clés API, puis activez-le.",
+  "No catalog entries available": "Aucune entrée de catalogue disponible",
+  "Needs an API key": "Nécessite une clé API",
+  "Homepage": "Page d'accueil",
+  "Install": "Installer",
+  "Installed": "Installé",
+  "Installing…": "Installation…"
 }

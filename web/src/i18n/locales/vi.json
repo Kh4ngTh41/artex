@@ -2956,5 +2956,21 @@
   "Action": "Hành động",
   "By": "Bởi",
   "Client IP": "IP máy khách",
-  "{from}–{to} of {total}": "{from}–{to} trên {total}"
+  "{from}–{to} of {total}": "{from}–{to} trên {total}",
+  "Passive": "Thụ động",
+  "Safe": "An toàn",
+  "Intrusive": "Xâm lấn",
+  "Risk tier": "Mức rủi ro",
+  "Add from catalog": "Thêm từ danh mục",
+  "Failed to load catalog: {error}": "Không tải được danh mục: {error}",
+  "Installed: {name}": "Đã cài đặt: {name}",
+  "Install failed: {error}": "Cài đặt thất bại: {error}",
+  "Pre-configured MCP servers. Installed servers start disabled until you review and enable them.": "Các máy chủ MCP cấu hình sẵn. Máy chủ đã cài đặt sẽ ở trạng thái tắt cho đến khi bạn xem xét và bật.",
+  "{name} was added disabled. Open it, fill in its environment variables or API keys, then enable it.": "{name} đã được thêm ở trạng thái tắt. Hãy mở nó, điền biến môi trường hoặc khóa API, rồi bật lên.",
+  "No catalog entries available": "Không có mục danh mục nào",
+  "Needs an API key": "Cần khóa API",
+  "Homepage": "Trang chủ",
+  "Install": "Cài đặt",
+  "Installed": "Đã cài đặt",
+  "Installing…": "Đang cài đặt…"
 }

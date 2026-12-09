@@ -2,13 +2,14 @@
 
 import * as React from "react";
 
-import { PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
+import { ExternalLinkIcon, LibraryBigIcon, PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -17,9 +18,31 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { MCPServer, MCPStat } from "@/lib/types";
+import type { MCPCatalogEntry, MCPServer, MCPStat } from "@/lib/types";
 
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
+
+const RISK_CLASS: Record<string, string> = {
+  passive: "border-transparent bg-muted text-muted-foreground",
+  safe: "border-transparent bg-blue-500/15 text-blue-700 dark:text-blue-300",
+  intrusive: "border-transparent bg-amber-500/20 text-amber-800 dark:bg-red-500/20 dark:text-red-300",
+};
+
+function riskLabel(tier: string): string {
+  if (tier === "passive") return t("Passive");
+  if (tier === "safe") return t("Safe");
+  if (tier === "intrusive") return t("Intrusive");
+  return tier;
+}
+
+function RiskBadge({ tier }: { tier?: string }) {
+  if (!tier) return null;
+  return (
+    <Badge variant="outline" className={`font-normal ${RISK_CLASS[tier] ?? ""}`} title={t("Risk tier")}>
+      {riskLabel(tier)}
+    </Badge>
+  );
+}
 
 export default function MCPPage() {
   const [state, dispatch] = React.useReducer(mcpPageReducer, initialMCPPageState);
@@ -29,6 +52,13 @@ export default function MCPPage() {
   const saving = state.requests.save.pending;
   const { items: tools, loading: toolsLoading } = state.tools;
   const refreshing = state.requests.refresh.pending;
+
+  const [catalogOpen, setCatalogOpen] = React.useState(false);
+  const [catalog, setCatalog] = React.useState<MCPCatalogEntry[]>([]);
+  const [installedIds, setInstalledIds] = React.useState<string[]>([]);
+  const [catalogLoading, setCatalogLoading] = React.useState(false);
+  const [installing, setInstalling] = React.useState<string | null>(null);
+  const [justInstalled, setJustInstalled] = React.useState<string | null>(null);
 
   const [stats, setStats] = React.useState<Record<string, MCPStat>>({});
 
@@ -79,6 +109,36 @@ export default function MCPPage() {
     return Object.entries(env ?? {})
       .map(([k, v]) => `${k}=${v}`)
       .join("\n");
+  }
+
+  async function openCatalog() {
+    setCatalogOpen(true);
+    setJustInstalled(null);
+    setCatalogLoading(true);
+    try {
+      const res = await api.mcpCatalog();
+      setCatalog(res.entries);
+      setInstalledIds(res.installed_catalog_ids);
+    } catch (e) {
+      toast.error(t("Failed to load catalog: {error}", { error: (e as Error).message }));
+    } finally {
+      setCatalogLoading(false);
+    }
+  }
+
+  async function installEntry(entry: MCPCatalogEntry) {
+    setInstalling(entry.id);
+    try {
+      await api.installMcpFromCatalog(entry.id);
+      setInstalledIds((ids) => (ids.includes(entry.id) ? ids : [...ids, entry.id]));
+      setJustInstalled(entry.name);
+      toast.success(t("Installed: {name}", { name: entry.name }));
+      load();
+    } catch (e) {
+      toast.error(t("Install failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setInstalling(null);
+    }
   }
 
   function openAdd() {
@@ -401,6 +461,14 @@ export default function MCPPage() {
           <PlusIcon className="size-6" />
           <span className="text-sm">{t("Add MCP")}</span>
         </button>
+        <button
+          type="button"
+          onClick={() => void openCatalog()}
+          className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
+        >
+          <LibraryBigIcon className="size-6" />
+          <span className="text-sm">{t("Add from catalog")}</span>
+        </button>
 
         {servers.map((s) => (
           <Card
@@ -418,6 +486,7 @@ export default function MCPPage() {
                 <Badge variant="outline" className="uppercase" lang="en">
                   {s.transport}
                 </Badge>
+                <RiskBadge tier={s.risk_tier} />
                 {s.last_connect_ok === false ? (
                   <Badge
                     variant="destructive"
@@ -482,6 +551,71 @@ export default function MCPPage() {
           </Card>
         ))}
       </div>
+
+      <Dialog open={catalogOpen} onOpenChange={setCatalogOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t("Add from catalog")}</DialogTitle>
+            <DialogDescription>
+              {t("Pre-configured MCP servers. Installed servers start disabled until you review and enable them.")}
+            </DialogDescription>
+          </DialogHeader>
+          {justInstalled && (
+            <p className="bg-muted rounded-md p-3 text-sm" role="status">
+              {t("{name} was added disabled. Open it, fill in its environment variables or API keys, then enable it.", {
+                name: justInstalled,
+              })}
+            </p>
+          )}
+          {catalogLoading ? (
+            <p className="text-muted-foreground text-sm">{t("Loading…")}</p>
+          ) : catalog.length === 0 ? (
+            <p className="text-muted-foreground text-sm">{t("No catalog entries available")}</p>
+          ) : (
+            <div className="flex flex-col divide-y">
+              {catalog.map((entry) => {
+                const installed = installedIds.includes(entry.id);
+                return (
+                  <div key={entry.id} className="flex items-start gap-3 py-3">
+                    <div className="grid min-w-0 flex-1 gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{entry.name}</span>
+                        <Badge variant="outline" className="uppercase" lang="en">
+                          {entry.transport}
+                        </Badge>
+                        <RiskBadge tier={entry.risk_tier} />
+                      </div>
+                      <p className="text-muted-foreground text-sm">{entry.description}</p>
+                      {entry.requires_key && (
+                        <p className="text-xs text-amber-700 dark:text-amber-300">{t("Needs an API key")}</p>
+                      )}
+                      {entry.notes && <p className="text-muted-foreground text-xs">{entry.notes}</p>}
+                      {entry.homepage && (
+                        <a
+                          href={entry.homepage}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-primary inline-flex w-fit items-center gap-1 text-xs hover:underline"
+                        >
+                          {t("Homepage")} <ExternalLinkIcon className="size-3" />
+                        </a>
+                      )}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={installed ? "outline" : "default"}
+                      disabled={installed || installing !== null}
+                      onClick={() => void installEntry(entry)}
+                    >
+                      {installed ? t("Installed") : installing === entry.id ? t("Installing…") : t("Install")}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Sheet open={open} onOpenChange={(next) => dispatch({ type: "editorChanged", patch: { open: next } })}>
         <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-lg">

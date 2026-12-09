@@ -68,6 +68,7 @@ import type {
   LLMRetryOverride,
   LLMRetryPolicy,
   LLMTask,
+  MCPCatalogEntry,
   MCPServer,
   MCPStat,
   MCPTool,
@@ -1404,6 +1405,12 @@ export const api = {
 
   // ---- mcp ----
   mcpServers: () => get<{ servers: MCPServer[] }>("/mcp").then((r) => arr(r.servers)),
+  mcpCatalog: () =>
+    get<{ entries: MCPCatalogEntry[]; installed_catalog_ids: string[] }>("/mcp/catalog").then((r) => ({
+      entries: arr(r.entries),
+      installed_catalog_ids: arr(r.installed_catalog_ids),
+    })),
+  installMcpFromCatalog: (id: string) => post<{ id: number }>(`/mcp/catalog/${encodeURIComponent(id)}/install`, {}),
   saveMcpServer: (m: Partial<MCPServer>) => post<{ id: number }>("/mcp", m),
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),

@@ -1343,6 +1343,20 @@ export interface MCPServer {
   last_connect_ok?: boolean | null; // outcome of the last connect attempt
   last_connect_err?: string | null; // failure reason when last_connect_ok is false
   tools?: string[]; // mcp_tools_cache (names only, for the count)
+  risk_tier?: "" | "passive" | "safe" | "intrusive"; // set when installed from the catalog
+  catalog_id?: string; // catalog entry this server was installed from
+}
+
+/** One installable entry of the built-in MCP catalog (GET /api/mcp/catalog). */
+export interface MCPCatalogEntry {
+  id: string;
+  name: string;
+  description: string;
+  homepage: string;
+  transport: "stdio" | "http" | "sse";
+  risk_tier: "passive" | "safe" | "intrusive";
+  requires_key: boolean;
+  notes: string;
 }
 
 export interface MCPTool {

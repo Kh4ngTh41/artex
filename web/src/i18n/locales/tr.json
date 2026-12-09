@@ -2956,5 +2956,21 @@
   "Action": "İşlem",
   "By": "Yapan",
   "Client IP": "İstemci IP",
-  "{from}–{to} of {total}": "{total} içinden {from}–{to}"
+  "{from}–{to} of {total}": "{total} içinden {from}–{to}",
+  "Passive": "Pasif",
+  "Safe": "Güvenli",
+  "Intrusive": "Müdahaleci",
+  "Risk tier": "Risk seviyesi",
+  "Add from catalog": "Katalogdan ekle",
+  "Failed to load catalog: {error}": "Katalog yüklenemedi: {error}",
+  "Installed: {name}": "Yüklendi: {name}",
+  "Install failed: {error}": "Yükleme başarısız: {error}",
+  "Pre-configured MCP servers. Installed servers start disabled until you review and enable them.": "Önceden yapılandırılmış MCP sunucuları. Yüklenen sunucular, siz inceleyip etkinleştirene kadar devre dışı başlar.",
+  "{name} was added disabled. Open it, fill in its environment variables or API keys, then enable it.": "{name} devre dışı olarak eklendi. Açın, ortam değişkenlerini veya API anahtarlarını doldurun, ardından etkinleştirin.",
+  "No catalog entries available": "Kullanılabilir katalog girdisi yok",
+  "Needs an API key": "API anahtarı gerekir",
+  "Homepage": "Ana sayfa",
+  "Install": "Yükle",
+  "Installed": "Yüklendi",
+  "Installing…": "Yükleniyor…"
 }

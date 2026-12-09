@@ -2956,5 +2956,21 @@
   "Action": "操作",
   "By": "操作者",
   "Client IP": "客户端 IP",
-  "{from}–{to} of {total}": "第 {from}–{to} 条，共 {total} 条"
+  "{from}–{to} of {total}": "第 {from}–{to} 条，共 {total} 条",
+  "Passive": "被动",
+  "Safe": "安全",
+  "Intrusive": "侵入式",
+  "Risk tier": "风险等级",
+  "Add from catalog": "从目录添加",
+  "Failed to load catalog: {error}": "加载目录失败：{error}",
+  "Installed: {name}": "已安装：{name}",
+  "Install failed: {error}": "安装失败：{error}",
+  "Pre-configured MCP servers. Installed servers start disabled until you review and enable them.": "预配置的 MCP 服务器。已安装的服务器默认处于禁用状态，需您检查后再启用。",
+  "{name} was added disabled. Open it, fill in its environment variables or API keys, then enable it.": "{name} 已以禁用状态添加。请打开它，填写环境变量或 API 密钥，然后启用。",
+  "No catalog entries available": "没有可用的目录条目",
+  "Needs an API key": "需要 API 密钥",
+  "Homepage": "主页",
+  "Install": "安装",
+  "Installed": "已安装",
+  "Installing…": "正在安装…"
 }

@@ -40,10 +40,14 @@ echo
 echo "[!] Restart ARTEX so the proxy picks these up:  Ctrl+C, then scripts/run-local.sh"
 echo
 
-read -rp "Create the scoped task now? (the server must already be restarted) [y/N] " OK
-[ "$OK" = y ] || [ "$OK" = Y ] || { echo "Set up only. Re-run with the server restarted to create the task."; exit 0; }
+# Non-interactive when AUTO_YES=1 (orchestrated by hunt-intigriti.sh).
+if [ "${AUTO_YES:-0}" != 1 ]; then
+  read -rp "Create the scoped task now? (the server must already be restarted) [y/N] " OK
+  [ "$OK" = y ] || [ "$OK" = Y ] || { echo "Set up only. Re-run with the server restarted to create the task."; exit 0; }
+fi
 
-read -rsp "ARTEX admin password (user ARTEX): " PASS; echo
+# Password from ARTEX_ADMIN_PASSWORD if set, else prompt.
+if [ -n "${ARTEX_ADMIN_PASSWORD:-}" ]; then PASS="$ARTEX_ADMIN_PASSWORD"; else read -rsp "ARTEX admin password (user ARTEX): " PASS; echo; fi
 LOGIN="$(python3 -c 'import json,sys; print(json.dumps({"username":"ARTEX","password":sys.argv[1]}))' "$PASS")"
 TOKEN="$(curl -fsS -X POST "$URL/api/auth/login" -H 'Content-Type: application/json' -d "$LOGIN" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))')" \
@@ -57,28 +61,30 @@ echo "    otherwise the required header will be missing from the traffic."
 BODY="$(python3 - "$HOST" "$USER_NAME" <<'EOF'
 import json, sys
 host, user = sys.argv[1], sys.argv[2]
-goal = f"""Authorized Intigriti bug-bounty testing of https://{host}/ (DPG Media / Libelle program). Scope is exactly the host {host}. Out of scope, DO NOT touch: the paths /inloggen, /login, /registreren, /service on libelle.nl, the subdomain actie.libelle.nl, and any SaaS application. Anything not {host} must go through the target gate for approval.
+goal = f"""Authorized Intigriti bug-bounty security test of https://{host}/ (DPG Media / Libelle program). Scope is exactly the host {host}. Out of scope, DO NOT touch under any circumstances: the paths /inloggen, /login, /registreren, /service on libelle.nl, the subdomain actie.libelle.nl, and any SaaS application. Anything that is not {host} must be sent to the target gate for operator approval, never tested directly.
 
-Rules of engagement (hard limits — follow exactly):
-- Every request must carry the header X-Intigriti-Username: {user}. ARTEX sets this at the proxy via ARTEX_TARGET_HEADERS; do not strip or override it. If you ever craft a raw request, include this header.
-- Rate limit: at most 5 requests/second total. The noise profile is set to 'quiet' (2 req/s). Do not parallelize to exceed this.
-- Non-destructive only: no DoS, no brute force, no rate-limit testing, no email bombing, no data modification/deletion. Be careful on features that touch real users (job listings, comments) and anything needing back-end cleanup.
-- This program does NOT accept findings produced by automatic scanners and asks for manual, creative testing. Therefore: use this task to MAP the application and RECORD evidence only. Do NOT blast payload lists. For each candidate issue, write down the exact manual reproduction steps and the request/response as a fact; the human operator will verify and submit it manually.
+Rules of engagement (HARD limits — never break these):
+- Every request must carry the header X-Intigriti-Username: {user}. ARTEX sets this at the proxy via ARTEX_TARGET_HEADERS; never strip or override it, and include it on any raw request you craft.
+- Rate limit: at most 5 requests/second total. The noise profile is 'quiet' (2 req/s). Do NOT parallelize or loop in a way that exceeds 5 req/s.
+- Non-destructive ONLY: no DoS, no load/stress testing, no password brute force, no rate-limit/lockout testing, no email bombing, no mass automated payload floods, no data modification or deletion. Be especially careful on features that touch real users (comments, job listings, forms) and anything that would need back-end cleanup.
+- Operator note (not a limit on testing): this program does not accept findings produced by automatic scanners. Active testing within the limits above is allowed; the operator accepts that some findings may be rejected and decides what to submit manually.
 
-Focus (impact-based, per the program's severity guide): access control / IDOR (note: UUID IDORs are low unless you can enumerate/guess them), stored and reflected XSS (not self-XSS), SQL injection, path traversal, authentication bypass (vertical/lateral), SSRF with real business impact, CSRF with significant impact.
+Objective: actively and thoroughly test the in-scope surface and find as many real, impactful vulnerabilities as possible. Do NOT stop after the first finding — this is an open-ended hunt with no fixed end. After recording a finding, move on to the next endpoint/parameter/feature and keep going; re-crawl and revisit as the app state changes.
 
-Known/out-of-scope (do not report): paywall bypass, open redirects in privacy-consent endpoints, missing headers/cookie flags, self-XSS, username/email enumeration, rate-limit issues, banner/version disclosure, CORS on non-sensitive endpoints, clickjacking without impact, best-practices violations.
+Methodology: map the app (crawl, robots.txt, sitemap, JS files, API endpoints, parameters, auth/session flows, roles) and record assets; then test impact-first: access control / IDOR (UUID IDORs are low unless you show enumeration/guessing or non-random UUIDs), stored and reflected/DOM XSS (not self-XSS), SQL injection, path traversal / local file disclosure, authentication bypass (vertical and lateral), SSRF with real business impact (blind SSRF/pingbacks alone do not count), CSRF with significant impact, server misconfiguration and exposed sensitive files. Verify each candidate with the least intrusive proof and record a finding with the exact request/response, reproduction steps, attack scenario, impact and a severity estimate.
 
-Shared-codebase note: {host} shares code with other DPG sites (Algemeen Dagblad, Volkskrant, Parool, Humo, Trouw, De Morgen). An issue already found on another DPG site is a duplicate; prefer issues specific to this asset or clearly novel.
+Do NOT report (known/out-of-scope): paywall bypass, open redirects in privacy-consent endpoints, missing security headers/cookie flags, self-XSS, username/email enumeration, rate-limit presence/absence, banner/version disclosure, CORS on non-sensitive endpoints, clickjacking without impact, best-practices violations, reverse tabnabbing, CSV injection, blind SSRF without impact.
 
-Success: a mapped attack surface (assets, endpoints, parameters, auth flows) and, for each candidate finding, a fact with the affected URL/parameter, the manual reproduction steps, the real request/response, the concrete attack scenario and impact, and a severity estimate — ready for the operator to verify and submit manually. No automated payload sweeps."""
+Shared-codebase note: {host} shares code with other DPG sites (Algemeen Dagblad, Volkskrant, Parool, Humo, Trouw, De Morgen); an issue already found on another DPG site is a duplicate, so prefer issues specific to this asset or clearly novel.
+
+Success is continuous: keep the attack surface mapped and keep producing well-evidenced findings until the operator stops the task."""
 body = {
   "name": f"Intigriti: {host}",
-  "description": f"Authorized Intigriti testing of {host}: scoped mapping + evidence, rate<=5rps, X-Intigriti-Username header, manual confirmation before submit.",
+  "description": f"Authorized Intigriti testing of {host}: open-ended active hunt, rate<=5rps, X-Intigriti-Username header, non-destructive, scoped.",
   "goal": goal,
-  "timeout_seconds": 4 * 3600,
+  "timeout_seconds": 0,
   "target_gate": True,
-  "plan_quiet_mode": True,
+  "plan_quiet_mode": False,
   "intercept_rules": [{"enabled": True, "action": "allow", "kind": "exact_domain", "pattern": host,
                        "note": "Intigriti in-scope host"}],
 }

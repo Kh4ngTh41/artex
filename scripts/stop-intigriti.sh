@@ -15,5 +15,6 @@ if [ -f local/artex.pid ]; then
   fi
   rm -f local/artex.pid
 else
-  pkill -f 'local/artex -addr 127.0.0.1:8787' 2>/dev/null && echo "stopped ARTEX by match" || echo "no local/artex.pid and nothing matched"
+  # run-local.sh does `cd local && exec ./artex -addr ...`, so the cmdline is "./artex -addr ...".
+  pkill -f './artex -addr 127.0.0.1:8787' 2>/dev/null && echo "stopped ARTEX by match" || echo "no local/artex.pid and nothing matched"
 fi

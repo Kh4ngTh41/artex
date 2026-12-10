@@ -39,6 +39,11 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		return
 	}
+	// Required identification / bug-bounty headers go on every forwarded request
+	// (ARTEX_TARGET_HEADERS), before pacing and recording.
+	if s.t != nil && len(s.t.extraHeaders) > 0 {
+		applyTargetHeaders(f.Request.Header, s.t.extraHeaders)
+	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
 	}

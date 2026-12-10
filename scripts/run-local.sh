@@ -22,6 +22,14 @@ export ARTEX_ALLOW_UNISOLATED=1
 # use CLAUDE_CODE_OAUTH_TOKEN from .env instead.
 export ARTEX_CCP_USE_CLI_LOGIN="${ARTEX_CCP_USE_CLI_LOGIN:-1}"
 tok="$(envval CLAUDE_CODE_OAUTH_TOKEN)"; [ -n "$tok" ] && export CLAUDE_CODE_OAUTH_TOKEN="$tok"
+# Target traffic controls, from .env (unless already exported):
+#   ARTEX_TARGET_HEADERS  JSON object of header->value set on every request to a
+#                         target (e.g. a bug-bounty required identification header).
+#   ARTEX_NOISE_PROFILE   off|quiet(2 rps)|balanced(5 rps)|aggressive(20 rps) rate cap.
+#   ARTEX_TARGET_USER_AGENT  User-Agent for requests that set none.
+th="$(envval ARTEX_TARGET_HEADERS)"; [ -n "$th" ] && export ARTEX_TARGET_HEADERS="${ARTEX_TARGET_HEADERS:-$th}"
+np="$(envval ARTEX_NOISE_PROFILE)";  [ -n "$np" ] && export ARTEX_NOISE_PROFILE="${ARTEX_NOISE_PROFILE:-$np}"
+ua="$(envval ARTEX_TARGET_USER_AGENT)"; [ -n "$ua" ] && export ARTEX_TARGET_USER_AGENT="${ARTEX_TARGET_USER_AGENT:-$ua}"
 unset ARTEX_RUNNER_URL ARTEX_RUNNER_TOKEN
 cd local
 exec ./artex -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788 -exec-uid=-1 -exec-gid=-1 "$@"

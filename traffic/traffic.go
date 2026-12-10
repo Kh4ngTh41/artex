@@ -267,6 +267,10 @@ type Traffic struct {
 	// stopping() treats as "not closing".
 	closed    chan struct{}
 	closeOnce sync.Once
+	// extraHeaders are set on every non-CONNECT request forwarded to a target
+	// (target_headers.go), from ARTEX_TARGET_HEADERS. Used for a bug-bounty
+	// program's required identification header. Nil = feature off.
+	extraHeaders map[string]string
 	// pass is the set of hosts whose MITM interception failed for a proxy/protocol
 	// reason; connections to them are tunneled transparently (fail-open) so the
 	// request still reaches the target, unrecorded, instead of being killed.
@@ -333,7 +337,14 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), extraHeaders: targetHeadersFromEnv()}
+	if len(t.extraHeaders) > 0 {
+		names := make([]string, 0, len(t.extraHeaders))
+		for n := range t.extraHeaders {
+			names = append(names, n)
+		}
+		slog.Info("[traffic] setting extra headers on all target requests", "headers", names)
+	}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err

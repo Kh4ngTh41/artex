@@ -5,7 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -x local/artex ] || { echo "local/artex not found: run scripts/build-local.sh first" >&2; exit 1; }
-envval() { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r'; }
+# Returns the value of a key in .env, or empty. The `|| true` keeps a missing
+# key from failing the pipeline under `set -o pipefail` (which would abort the
+# whole script when reading an optional var like ARTEX_TARGET_USER_AGENT).
+envval() { { grep -E "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r'; } || true; }
 export ARTEX_PG_HOST=127.0.0.1
 export ARTEX_PG_PORT="${ARTEX_LOCAL_PG_PORT:-55432}"
 export ARTEX_PG_USER="$(envval POSTGRES_USER)"; ARTEX_PG_USER="${ARTEX_PG_USER:-artex}"
